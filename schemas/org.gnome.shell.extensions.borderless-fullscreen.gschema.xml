@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<schemalist>
+  <schema id="org.gnome.shell.extensions.borderless-fullscreen" path="/org/gnome/shell/extensions/borderless-fullscreen/">
+    <key name="app-ids" type="as">
+      <default>['foot']</default>
+      <summary>Wayland app IDs</summary>
+      <description>Applications selected when enabling the extension.</description>
+    </key>
+  </schema>
+</schemalist>
