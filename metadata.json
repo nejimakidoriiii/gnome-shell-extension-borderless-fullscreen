@@ -1,7 +1,6 @@
 {
   "uuid": "borderless-fullscreen@nejimakidoriiii",
   "name": "Borderless Fullscreen",
-  "description": "Use the full primary monitor for registered Wayland terminals without entering fullscreen.",
-  "shell-version": ["48"],
-  "settings-schema": "org.gnome.shell.extensions.borderless-fullscreen"
+  "description": "Use the full primary monitor for registered Wayland applications without entering fullscreen.",
+  "shell-version": ["48"]
 }

@@ -26,10 +26,16 @@ set -euo pipefail
 export DBUS_SYSTEM_BUS_ADDRESS="$DBUS_SESSION_BUS_ADDRESS"
 uuid=borderless-fullscreen@nejimakidoriiii
 extension="$XDG_DATA_HOME/gnome-shell/extensions/$uuid"
-mkdir -p "$extension/schemas"
-cp "$project"/{controller,extension,panel,placement,selection}.js "$project/metadata.json" "$extension/"
-cp "$project"/schemas/*.gschema.xml "$extension/schemas/"
-glib-compile-schemas --strict "$extension/schemas"
+config="$XDG_CONFIG_HOME/gnome-shell-extension-borderless-fullscreen/config.json"
+install -d "$extension" "${config%/*}"
+install -m 644 "$project"/{config,controller,extension,panel,placement,selection}.js \
+    "$project/metadata.json" "$extension/"
+[[ ! -e "$extension/schemas" && ! -e "$extension/prefs.js" ]]
+printf '{"app-ids":["foot"]}\n' >"$config"
+printf 'D1 isolated extension contents:\n'
+find "$extension" -maxdepth 1 -type f -printf '%f\n' | sort
+printf 'D1 user config %s: ' "$config"
+cat "$config"
 gsettings set org.gnome.shell enabled-extensions "['$uuid']"
 
 gnome-shell --headless --wayland --no-x11 --virtual-monitor 1280x800 \

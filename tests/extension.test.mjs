@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {createShell, layoutManager, loadExtension, Meta} from './shell-fixture.mjs';
+import {configSuffix, createShell, homeConfigPath, layoutManager, loadExtension, Meta} from './shell-fixture.mjs';
 
 async function setup(t, options) {
     const shell = createShell(t, options);
@@ -31,6 +31,219 @@ function assertPlacement(shell, window) {
 
 function windowState(window) {
     return {frame: window.get_frame_rect(), maximized: window.get_maximized(), fullscreen: window.is_fullscreen()};
+}
+
+async function setupConfig(t, options) {
+    const {shell, extension} = await setup(t, options);
+    t.mock.method(console, 'warn', (...args) => shell.config.warnings.push(args.map(String).join(' ')));
+    return {shell, extension};
+}
+
+function observe(t, shell, label, windows, selected, before = new Map(), alreadyPlaced = new Set()) {
+    const states = windows.map(window => {
+        shell.focus(window);
+        return {
+            appId: window.appId,
+            ...windowState(window),
+            changes: window.changes.slice(before.get(window) ?? 0),
+            bar: barState(shell),
+        };
+    });
+    t.diagnostic(JSON.stringify({label, states, ...configHistory(shell)}));
+    for (const [index, state] of states.entries()) {
+        const targeted = selected.includes(state.appId);
+        assert.deepEqual(state.bar, {drawn: !targeted, picked: !targeted}, `${label}: ${state.appId} bar`);
+        if (!targeted || !alreadyPlaced.has(windows[index]) || state.changes.length > 0)
+            assert.deepEqual(state.changes,
+                targeted ? [['placement', shell.currentFrame()]] : [], `${label}: ${state.appId} placement`);
+        if (targeted)
+            assertPlacement(shell, windows[index]);
+    }
+    return states;
+}
+
+function configHistory(shell) {
+    const {operations, oldSettingsOperations, warnings} = shell.config;
+    return {operations, oldSettingsOperations, warnings};
+}
+
+function assertReads(shell, paths) {
+    assert.deepEqual(shell.config.operations, paths.map(path => ['read', path]));
+}
+
+function changeOffsets(windows) {
+    return new Map(windows.map(window => [window, window.changes.length]));
+}
+
+for (const [label, xdg, path] of [
+    ['absolute', '/cfg', `/cfg/${configSuffix}`],
+    ['unset', undefined, homeConfigPath],
+    ['empty', '', homeConfigPath],
+    ['relative', 'cfg', homeConfigPath],
+]) {
+    test(`reads only the selected config once with ${label} XDG_CONFIG_HOME`, async t => {
+        const {shell, extension} = await setupConfig(t);
+        if (xdg !== undefined)
+            shell.config.environment.set('XDG_CONFIG_HOME', xdg);
+        for (const candidate of [homeConfigPath, `/cfg/${configSuffix}`, `cfg/${configSuffix}`])
+            shell.editConfig(candidate, JSON.stringify({'app-ids': [path === candidate ? 'foot' : 'other']}));
+        const existing = ['foot', 'other'].map(appId => shell.add({appId}));
+        assertReads(shell, []);
+        extension.enable();
+        observe(t, shell, 'enabled', [...existing, shell.open({appId: 'other'})], ['foot']);
+        extension.disable();
+        assertReads(shell, [path]);
+        assert.deepEqual(shell.config.warnings, []);
+    });
+}
+
+test('matches literal app IDs and ignores unknown keys and duplicate entries', async t => {
+    const {shell, extension} = await setupConfig(t);
+    const ids = ['', ' A ', 'other', 'A', ' a ', 'foot'];
+    const files = [
+        {'app-ids': ['', ' A ', ' A ', 'other'], unknown: ['foot']},
+        {'app-ids': ['', ' A ', ' A ', 'other']},
+        {'app-ids': ['', ' A ', 'other'], unknown: ['foot']},
+    ];
+    let baseline;
+    for (const [index, config] of files.entries()) {
+        shell.editConfig(homeConfigPath, JSON.stringify(config));
+        const windows = ids.map(appId => shell.add({appId}));
+        extension.enable();
+        const states = observe(t, shell, `literal ID comparison ${index + 1}`, windows, ['', ' A ', 'other']);
+        if (baseline === undefined)
+            baseline = states;
+        else
+            assert.deepEqual(states, baseline);
+        extension.disable();
+        assertReads(shell, Array(index + 1).fill(homeConfigPath));
+        assert.deepEqual(shell.config.warnings, []);
+        for (const window of windows)
+            shell.close(window);
+    }
+});
+
+for (const [contents, selected, rejected] of [
+    ['{"app-ids":["sample"]}', 'sample', 'foot'],
+    ['{"app-ids":["other"],"unknown":["foot"]}', 'other', 'foot'],
+    ['{"app-ids":["foot"],"unknown":["other"]}', 'foot', 'other'],
+]) {
+    test(`registers only ${selected} from app-ids`, async t => {
+        const {shell, extension} = await setupConfig(t);
+        shell.editConfig(homeConfigPath, contents);
+        const windows = [selected, rejected].map(appId => shell.add({appId}));
+        extension.enable();
+        observe(t, shell, 'enabled', windows, [selected]);
+        extension.disable();
+        assertReads(shell, [homeConfigPath]);
+        assert.deepEqual(shell.config.warnings, []);
+    });
+}
+
+for (const [label, contents] of [
+    ['missing file', undefined],
+    ['read error', new Error('Permission denied')],
+    ['malformed JSON', '{'],
+    ['array root', '[]'],
+    ['null root', 'null'],
+    ['missing key', '{}'],
+    ['non-array app-ids', '{"app-ids":"foot"}'],
+    ['mixed element types', '{"app-ids":["sample",null]}'],
+]) {
+    test(`warns and excludes existing and new windows for ${label}`, async t => {
+        const {shell, extension} = await setupConfig(t, {apps: ['other']});
+        const ids = ['other', 'foot', 'sample'];
+        const existing = ids.map(appId => shell.add({appId}));
+        extension.enable();
+        observe(t, shell, 'valid initial config', existing, ['other']);
+        assert.deepEqual(shell.config.warnings, []);
+        extension.disable();
+        shell.editConfig(homeConfigPath, contents);
+        const before = changeOffsets(existing);
+        extension.enable();
+        const opened = ids.map(appId => shell.open({appId}));
+        observe(t, shell, label, [...existing, ...opened], [], before);
+        extension.disable();
+        assert.ok(shell.config.warnings.length > 0, 'invalid config must warn');
+        assertReads(shell, [homeConfigPath, homeConfigPath]);
+    });
+}
+
+test('file edits keep the active registration until re-enable, including invalid and repaired JSON', async t => {
+    const {shell, extension} = await setupConfig(t);
+    const ids = ['foot', 'other'];
+    const windows = ids.map(appId => shell.add({appId}));
+    let active = ['foot'];
+    extension.enable();
+    observe(t, shell, 'initial config', windows, active);
+    assert.deepEqual(shell.config.warnings, []);
+    assertReads(shell, [homeConfigPath]);
+
+    let enables = 1;
+    for (const [label, contents, next] of [
+        ['other', '{"app-ids":["other"]}', ['other']],
+        ['invalid', '{', []],
+        ['repaired foot', '{"app-ids":["foot"]}', ['foot']],
+    ]) {
+        const beforeEdit = changeOffsets(windows);
+        const warnings = [...shell.config.warnings];
+        shell.editConfig(homeConfigPath, contents);
+        const existing = windows.map(window => {
+            shell.focus(window);
+            return {appId: window.appId, ...windowState(window), bar: barState(shell),
+                changes: window.changes.slice(beforeEdit.get(window))};
+        });
+        t.diagnostic(JSON.stringify({label: `existing windows after edit to ${label}`, existing, ...configHistory(shell)}));
+        for (const {appId, bar, changes} of existing) {
+            const targeted = active.includes(appId);
+            assert.deepEqual(bar, {drawn: !targeted, picked: !targeted});
+            assert.deepEqual(changes, []);
+        }
+        const edited = ids.map(appId => shell.open({appId}));
+        observe(t, shell, `edited to ${label}, still enabled`, edited, active);
+        windows.push(...edited);
+        assert.deepEqual(shell.config.warnings, warnings);
+        assertReads(shell, Array(enables).fill(homeConfigPath));
+
+        extension.disable();
+        assertBar(shell, false);
+        assertReads(shell, Array(enables).fill(homeConfigPath));
+        const beforeEnable = changeOffsets(windows);
+        const alreadyPlaced = new Set(windows.filter(window =>
+            Object.entries(shell.currentFrame()).every(([key, value]) => window.frame[key] === value)));
+        extension.enable();
+        enables++;
+        const opened = ids.map(appId => shell.open({appId}));
+        observe(t, shell, `re-enabled with ${label}`, [...windows, ...opened], next, beforeEnable, alreadyPlaced);
+        windows.push(...opened);
+        assertReads(shell, Array(enables).fill(homeConfigPath));
+        if (label === 'invalid')
+            assert.ok(shell.config.warnings.length > warnings.length);
+        else
+            assert.deepEqual(shell.config.warnings, warnings);
+        active = next;
+    }
+    extension.disable();
+    assertReads(shell, Array(enables).fill(homeConfigPath));
+});
+
+for (const [label, contents, selected] of [
+    ['missing JSON', undefined, []],
+    ['valid JSON', '{ "app-ids": ["other"] }\n', ['other']],
+    ['invalid JSON', '{', []],
+]) {
+    test(`leaves the user's files and legacy registration untouched with ${label}`, async t => {
+        const {shell, extension} = await setupConfig(t);
+        shell.editConfig(homeConfigPath, contents);
+        const before = structuredClone(shell.config.files);
+        const windows = ['foot', 'other'].map(appId => shell.add({appId}));
+        extension.enable();
+        observe(t, shell, label, windows, selected);
+        extension.disable();
+        assertReads(shell, [homeConfigPath]);
+        assert.deepEqual(shell.config.files, before);
+        assert.deepEqual(shell.config.oldSettingsOperations, []);
+    });
 }
 
 const selectionCases = [
@@ -111,7 +324,7 @@ test('duplicate registration applies the same placement and panel state as one e
 });
 
 test('registration edits affect existing and new windows only on re-enable', async t => {
-    const {shell, extension} = await setup(t);
+    const {shell, extension} = await setupConfig(t);
     const existing = shell.add();
     const client = shell.add({appId: 'footclient'});
     const clientBefore = windowState(client);
@@ -119,7 +332,7 @@ test('registration edits affect existing and new windows only on re-enable', asy
     function record(step, apps) {
         t.diagnostic(JSON.stringify({
             step, apps, existing: windowState(existing), client: windowState(client),
-            opened: opened && windowState(opened), barOnInput: barState(shell),
+            opened: opened && windowState(opened), barOnInput: barState(shell), ...configHistory(shell),
         }));
     }
     shell.focus(existing);
@@ -158,6 +371,8 @@ test('registration edits affect existing and new windows only on re-enable', asy
     assert.deepEqual(windowState(client), clientBefore);
     record('footclient input after enabling empty', []);
     assert.deepEqual([existing.changes.length, opened.changes.length], before);
+    observe(t, shell, 'new windows with empty registration', [shell.open(), shell.open({appId: 'footclient'})], []);
+    assert.deepEqual(shell.config.warnings, []);
 
     extension.disable();
     shell.setApps(['foot', 'footclient']);
@@ -169,6 +384,8 @@ test('registration edits affect existing and new windows only on re-enable', asy
     assertPlacement(shell, existing);
     assertBar(shell, true);
     record('foot input after enabling both registrations', ['foot', 'footclient']);
+    extension.disable();
+    assertReads(shell, Array(3).fill(homeConfigPath));
 });
 
 for (const [timing, mode, scale] of [
