@@ -14,7 +14,6 @@ check:
 	shellcheck $(SH) </dev/null
 	python3 -B -c 'import pathlib, sys; [compile(pathlib.Path(p).read_bytes(), p, "exec") for p in sys.argv[1:]]' $(PY) </dev/null
 	tsc --project tsconfig.json </dev/null
-	glib-compile-schemas --strict --dry-run schemas </dev/null
 
 test-unit:
 	timeout 45s node --test tests/*.test.mjs </dev/null

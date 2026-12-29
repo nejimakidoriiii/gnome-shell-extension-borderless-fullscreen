@@ -1,4 +1,5 @@
 import {registerHooks} from 'node:module';
+import {posix} from 'node:path';
 
 class Signals {
     #nextId = 0;
@@ -39,6 +40,11 @@ export const Shell = {
 export let panel;
 export let layoutManager;
 let activeSettings;
+let activeConfig;
+
+export const configSuffix = 'gnome-shell-extension-borderless-fullscreen/config.json';
+const testHome = '/home/test';
+export const homeConfigPath = `${testHome}/.config/${configSuffix}`;
 
 export const Clutter = {
     Clone: class {
@@ -57,10 +63,49 @@ export const GLib = {
     idle_add(_priority, callback) {
         setImmediate(callback);
     },
+    getenv(name) {
+        return activeConfig.environment.get(name) ?? null;
+    },
+    get_home_dir() {
+        return testHome;
+    },
+    path_is_absolute: posix.isAbsolute,
+    build_filenamev: parts => posix.join(...parts),
+};
+
+export const Gio = {
+    File: {
+        new_for_path(path) {
+            const record = operation => activeConfig.operations.push([operation, path]);
+            const reject = operation => () => {
+                record(operation);
+                throw new Error(`Unexpected ${operation} on ${path}`);
+            };
+            return {
+                load_contents() {
+                    record('read');
+                    const value = activeConfig.files.get(path);
+                    if (value === undefined)
+                        throw new Error(`File not found: ${path}`);
+                    if (value instanceof Error)
+                        throw value;
+                    return [true, Uint8Array.from(value), 'test-etag'];
+                },
+                create: reject('create'),
+                replace: reject('replace'),
+                replace_contents: reject('replace contents'),
+                make_directory_with_parents: reject('mkdir'),
+                monitor: reject('monitor'),
+                monitor_file: reject('monitor file'),
+                monitor_directory: reject('monitor directory'),
+            };
+        },
+    },
 };
 
 const modules = new Map([
     ['gi://Clutter', `export {Clutter as default} from ${JSON.stringify(import.meta.url)}`],
+    ['gi://Gio', `export {Gio as default} from ${JSON.stringify(import.meta.url)}`],
     ['gi://GLib', `export {GLib as default} from ${JSON.stringify(import.meta.url)}`],
     ['gi://Meta', `export {Meta as default} from ${JSON.stringify(import.meta.url)}`],
     ['gi://Shell', `export {Shell as default} from ${JSON.stringify(import.meta.url)}`],
@@ -200,6 +245,7 @@ export class Extension {
     }
 
     getSettings() {
+        activeConfig.oldSettingsOperations.push('getSettings');
         return activeSettings;
     }
 }
@@ -208,18 +254,43 @@ export function createShell(t, {apps = ['foot'], scale = 1} = {}) {
     const display = new Signals();
     const stage = new Signals();
     const stageChildren = new Set();
-    const settings = new Signals();
+    const config = {
+        environment: new Map([['HOME', testHome]]),
+        files: new Map(),
+        operations: [],
+        oldSettingsOperations: [],
+        warnings: [],
+    };
+    const settings = {
+        get_strv() {
+            config.oldSettingsOperations.push('get_strv');
+            return ['foot'];
+        },
+        reset() {
+            config.oldSettingsOperations.push('reset');
+        },
+    };
+    function editConfig(path, contents) {
+        if (contents === undefined)
+            config.files.delete(path);
+        else
+            config.files.set(path, contents instanceof Error ? contents : new TextEncoder().encode(contents));
+    }
+    editConfig(homeConfigPath, JSON.stringify({'app-ids': apps}));
     const previousGlobal = globalThis.global;
     const previousSettings = activeSettings;
+    const previousConfig = activeConfig;
     const previousPanel = panel;
     const previousLayout = layoutManager;
     t.after(() => {
         globalThis.global = previousGlobal;
         activeSettings = previousSettings;
+        activeConfig = previousConfig;
         panel = previousPanel;
         layoutManager = previousLayout;
     });
     activeSettings = settings;
+    activeConfig = config;
     const windows = [];
     const panelGeometryChanges = [];
     const monitors = [
@@ -258,14 +329,14 @@ export function createShell(t, {apps = ['foot'], scale = 1} = {}) {
         get_grab_actor: () => grabActor,
     });
     Object.defineProperty(stage, 'key_focus', {get: () => keyFocus});
-    settings.get_strv = () => [...apps];
-
     globalThis.global = {
         display, stage,
         get_window_actors: () => windows.map(window => window.actor),
     };
 
     const shell = {
+        config,
+        editConfig,
         stageChildren,
         panel,
         panelGeometryChanges,
@@ -319,8 +390,7 @@ export function createShell(t, {apps = ['foot'], scale = 1} = {}) {
                 shell.focus(null);
         },
         setApps(next) {
-            apps = [...next];
-            settings.emit('changed');
+            editConfig(homeConfigPath, JSON.stringify({'app-ids': next}));
         },
         manual(window, frame, maximize) {
             const op = frame.width !== window.frame.width || frame.height !== window.frame.height

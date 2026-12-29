@@ -5,6 +5,7 @@ import Shell from 'gi://Shell';
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 import {layoutManager} from 'resource:///org/gnome/shell/ui/main.js';
 
+import {loadRegisteredAppIds} from './config.js';
 import {WindowController} from './controller.js';
 import {PanelPresentation} from './panel.js';
 
@@ -15,7 +16,7 @@ export default class BorderlessFullscreenExtension extends Extension {
         if (!Meta.is_wayland_compositor())
             return;
 
-        const registered = new Set(this.getSettings().get_strv('app-ids'));
+        const registered = loadRegisteredAppIds();
         this.#controller = new WindowController({
             layout: layoutManager,
             display: global.display,
