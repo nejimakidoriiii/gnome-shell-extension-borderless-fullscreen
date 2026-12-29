@@ -1,0 +1,4 @@
+App: foot, footclient
+Screen: primary, secondary
+Mode: normal, maximized, full, left, right
+Timing: existing, new

@@ -1,0 +1,187 @@
+# 各 text は requirements.md の要約。Gherkin は利用者が観察する結果を扱う。
+REQ-001:
+  text: 初期登録
+  gherkin: true
+  quint: false # 初期値の指定のみ
+  alloy: true
+  lean: false # 固定集合の照合
+REQ-002:
+  text: 複数登録
+  gherkin: true
+  quint: false # 集合の許容範囲
+  alloy: true
+  lean: false # 複数の存在例で区別
+REQ-003:
+  text: 空集合
+  gherkin: true
+  quint: false # 静的な選択
+  alloy: true
+  lean: false # 空集合の確認
+REQ-004:
+  text: 重複
+  gherkin: true
+  quint: false # 登録の表現
+  alloy: true
+  lean: false # 同一名の代表例で区別
+REQ-005:
+  text: 設定反映時点
+  gherkin: true
+  quint: true
+  alloy: false # 時系列の条件
+  lean: false # 変更前後で区別
+REQ-006:
+  text: 専用設定画面なし
+  gherkin: true
+  quint: false # 提供物の範囲
+  alloy: false # 画面の有無のみ
+  lean: false # 配布物で確認
+REQ-007:
+  text: 未登録除外
+  gherkin: true
+  quint: false # 登録との照合自体は静的
+  alloy: true
+  lean: false # 非所属の例で確認
+REQ-008:
+  text: 副画面除外
+  gherkin: true
+  quint: false # 判定時の所属
+  alloy: true
+  lean: false # 二画面で区別
+REQ-009:
+  text: 全画面と分割除外
+  gherkin: true
+  quint: false # 判定時の属性
+  alloy: true
+  lean: false # 有限の表示種別
+REQ-010:
+  text: 既存端末の再判定
+  gherkin: true
+  quint: true
+  alloy: false # 有効化の効果
+  lean: false # 再開例で確認
+REQ-011:
+  text: 新規端末
+  gherkin: true
+  quint: true
+  alloy: false # 起動イベント
+  lean: false # 起動例で確認
+REQ-012:
+  text: 最大化解除
+  gherkin: true
+  quint: true
+  alloy: false # 配置時の変化
+  lean: false # 前後の比較
+REQ-013:
+  text: 主画面全域
+  gherkin: true
+  quint: false # 実際の配置結果
+  alloy: false # 描画範囲のみ
+  lean: false # 実測が必要
+REQ-014:
+  text: 上端操作
+  gherkin: true
+  quint: false # 入力の到達結果
+  alloy: false # クリックの応答
+  lean: false # 実入力で確認
+REQ-015:
+  text: 固定値非依存
+  gherkin: true
+  quint: false # 画面ごとの結果
+  alloy: false # 寸法計算の制約
+  lean: false # 計算方式未指定、実測とレビュー
+REQ-016:
+  text: 背景透過
+  gherkin: true
+  quint: false # 描画の観測
+  alloy: false # 画素の結果
+  lean: false # 実描画で確認
+REQ-017:
+  text: 文字を一律に透過しない
+  gherkin: true
+  quint: false # 描画の観測
+  alloy: false # 文字の見え方
+  lean: false # 実描画で確認
+REQ-018:
+  text: 画像代用禁止
+  gherkin: true
+  quint: false # 描画方式の制限
+  alloy: false # 背景描画の結果
+  lean: false # 実描画とレビュー
+REQ-019:
+  text: 設定手順
+  gherkin: true
+  quint: false # 文書の確認
+  alloy: false # 記載内容
+  lean: false # 手順の照合
+REQ-020:
+  text: 設定書換禁止
+  gherkin: true
+  quint: false # 設定ファイルは管理外で書込の観測のみ
+  alloy: false # 副作用の禁止
+  lean: false # 書込監視とレビュー
+REQ-021:
+  text: 入力中のみ隠す
+  gherkin: true
+  quint: true
+  alloy: false # 入力先の遷移
+  lean: false # 代表遷移と実入力で確認
+REQ-022:
+  text: 隠す際に広げない
+  gherkin: true
+  quint: true
+  alloy: false # 遷移中の寸法
+  lean: false # 実際の作業領域を観測
+REQ-023:
+  text: 作業領域不変
+  gherkin: true
+  quint: true
+  alloy: false # 時間上の不変性
+  lean: false # 最優先だが一般証明の指定なし、途中の実測が必要
+REQ-024:
+  text: ウィンドウ矩形不変
+  gherkin: true
+  quint: true
+  alloy: false # 時間上の不変性
+  lean: false # 最優先だが一般証明の指定なし、途中の実測が必要
+REQ-025:
+  text: 行列数不変
+  gherkin: true
+  quint: true
+  alloy: false # 時間上の不変性
+  lean: false # 最優先だが一般証明の指定なし、途中の実測が必要
+REQ-026:
+  text: 対象外と入力先喪失
+  gherkin: true
+  quint: true
+  alloy: false # 入力先変更の効果
+  lean: false # 切替例で確認
+REQ-027:
+  text: 最後の終了
+  gherkin: true
+  quint: true
+  alloy: false # 終了の効果
+  lean: false # 最後の一件を検査
+REQ-028:
+  text: 手動操作の優先
+  gherkin: true
+  quint: true
+  alloy: false # 操作履歴に依存
+  lean: false # 除外と解除の列で確認
+REQ-029:
+  text: 画面変更による停止
+  gherkin: true
+  quint: true
+  alloy: false # 停止期間の条件
+  lean: false # 停止と再開を検査
+REQ-030:
+  text: 停止と無効化
+  gherkin: true
+  quint: true
+  alloy: false # 制御終了の効果
+  lean: false # 標準への復帰を観測
+REQ-031:
+  text: 無効化時に復元しない
+  gherkin: true
+  quint: true
+  alloy: false # 無効化前後の比較
+  lean: false # 前後の状態で確認
