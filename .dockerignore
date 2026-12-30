@@ -8,6 +8,8 @@
 !selection.js
 !placement.js
 !panel.js
+!session.js
+!monitors.js
 !tsconfig.json
 !tests/
 !tests/*.mjs
