@@ -1,0 +1,44 @@
+# 各行の根拠は次の共通判定と行末の対象を合わせて読む。
+# gherkin: 外部から設定、窓、配布物または検証報告を観察できる。
+# quint: 有効化をまたぐ読み込み・登録・警告を検査する。
+# Q1=false: 単一入力に対する値の判定で、履歴によらない。
+# Q2=false: 成果物・手順の検査であり、拡張の状態遷移ではない。
+# Q3=false: 既存動作の回帰確認であり、今回新たに規定する遷移はない。
+# alloy=false（全行）: 単一ファイルの値検査と集合照合、または配布・検証条件。
+# 窓間の関係や ID の所有関係に新しい多重度制約はない。
+# lean=false（全行）: 明示分岐・代表例と有界遷移で検査し、一般証明を求める条件はない。
+REQ-001: {text: 絶対パス, gherkin: true, quint: false, alloy: false, lean: false} # Q1
+REQ-002: {text: 既定の場所, gherkin: true, quint: false, alloy: false, lean: false} # Q1
+REQ-003: {text: 読み込み時点, gherkin: true, quint: true, alloy: false, lean: false}
+REQ-004: {text: 編集の反映, gherkin: true, quint: true, alloy: false, lean: false}
+REQ-005: {text: 作成禁止, gherkin: true, quint: false, alloy: false, lean: false} # Q1 欠落時の副作用
+REQ-006: {text: 書き換え禁止, gherkin: true, quint: false, alloy: false, lean: false} # Q1 既存ファイルへの副作用
+REQ-007: {text: 監視禁止, gherkin: true, quint: false, alloy: false, lean: false} # Q1 監視要求の有無
+REQ-008: {text: 画面なし, gherkin: true, quint: false, alloy: false, lean: false} # Q2
+REQ-009: {text: 登録元, gherkin: true, quint: false, alloy: false, lean: false} # Q1
+REQ-010: {text: 未知キー, gherkin: true, quint: false, alloy: false, lean: false} # Q1
+REQ-011: {text: 完全一致, gherkin: true, quint: false, alloy: false, lean: false} # Q1
+REQ-012: {text: 重複, gherkin: true, quint: false, alloy: false, lean: false} # Q1
+REQ-013: {text: Empty の登録, gherkin: true, quint: true, alloy: false, lean: false}
+REQ-014: {text: Empty の警告なし, gherkin: true, quint: true, alloy: false, lean: false}
+REQ-015: {text: Invalid の警告, gherkin: true, quint: true, alloy: false, lean: false}
+REQ-016: {text: Invalid の全件除外, gherkin: true, quint: true, alloy: false, lean: false}
+REQ-017: {text: 配布物, gherkin: true, quint: false, alloy: false, lean: false} # Q2
+REQ-018: {text: metadata, gherkin: true, quint: false, alloy: false, lean: false} # Q2
+REQ-019: {text: コンパイル廃止, gherkin: true, quint: false, alloy: false, lean: false} # Q2
+REQ-020: {text: テスト更新, gherkin: true, quint: false, alloy: false, lean: false} # Q2
+REQ-021: {text: 旧説明削除, gherkin: true, quint: false, alloy: false, lean: false} # Q2
+REQ-022: {text: JSON の案内, gherkin: true, quint: false, alloy: false, lean: false} # Q2
+REQ-023: {text: 旧設定の参照禁止, gherkin: true, quint: false, alloy: false, lean: false} # Q1
+REQ-024: {text: 旧設定の削除禁止, gherkin: true, quint: false, alloy: false, lean: false} # Q1
+REQ-025: {text: 移行禁止, gherkin: true, quint: false, alloy: false, lean: false} # Q1
+REQ-026: {text: 移行手順なし, gherkin: true, quint: false, alloy: false, lean: false} # Q2
+REQ-027: {text: 移行ツールなし, gherkin: true, quint: false, alloy: false, lean: false} # Q2
+REQ-028: {text: 対応環境, gherkin: true, quint: false, alloy: false, lean: false} # Q2
+REQ-029: {text: 窓制御, gherkin: true, quint: false, alloy: false, lean: false} # Q3
+REQ-030: {text: トップバー, gherkin: true, quint: false, alloy: false, lean: false} # Q3
+REQ-031: {text: 実行順, gherkin: true, quint: false, alloy: false, lean: false} # Q2
+REQ-032: {text: 必須試験, gherkin: true, quint: false, alloy: false, lean: false} # Q2
+REQ-033: {text: 実機任意, gherkin: true, quint: false, alloy: false, lean: false} # Q2
+REQ-034: {text: 証拠の区別, gherkin: true, quint: false, alloy: false, lean: false} # Q2
+REQ-035: {text: 手動確認記録, gherkin: true, quint: false, alloy: false, lean: false} # Q2

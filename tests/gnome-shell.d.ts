@@ -60,8 +60,23 @@ declare module 'gi://GLib' {
         PRIORITY_DEFAULT_IDLE: number;
         SOURCE_REMOVE: boolean;
         idle_add(priority: number, callback: () => boolean): number;
+        getenv(name: string): string | null;
+        get_home_dir(): string;
+        path_is_absolute(path: string): boolean;
+        build_filenamev(parts: string[]): string;
     };
     export default GLib;
+}
+
+declare module 'gi://Gio' {
+    const Gio: {
+        File: {
+            new_for_path(path: string): {
+                load_contents(cancellable: null): [boolean, Uint8Array, string | null];
+            };
+        };
+    };
+    export default Gio;
 }
 
 declare module 'gi://Meta' {
@@ -82,9 +97,7 @@ declare module 'gi://Shell' {
 }
 
 declare module 'resource:///org/gnome/shell/extensions/extension.js' {
-    export class Extension {
-        getSettings(): {get_strv(key: string): string[]};
-    }
+    export class Extension {}
 }
 
 declare module 'resource:///org/gnome/shell/ui/main.js' {

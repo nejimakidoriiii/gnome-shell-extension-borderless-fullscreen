@@ -139,6 +139,93 @@ def grid(event):
 HIDDEN = {"drawn": False, "picked": False}
 
 
+def s1(session):
+    config = Path(os.environ["XDG_CONFIG_HOME"]) / "gnome-shell-extension-borderless-fullscreen/config.json"
+    registration = config.read_bytes()
+    session.extension(False)
+    target = session.launch("S1-foot")
+    unregistered = session.launch("S1-other", app="borderless-test-unregistered")
+    peers = [target, unregistered]
+    session.focus(unregistered)
+    session.shell("paint()")
+    before = session.shell("snapshot()")
+    standard_bar = before["bar"]
+    log("S1 before enable", state=before)
+    require(standard_bar == {"drawn": True, "picked": True}, before)
+    for client in peers:
+        w = window(before, client)
+        require(not w["fullscreen"] and not w["maximized"] and w["frame"] != before["monitor"], w)
+
+    def input_to(label, client, key, bar):
+        session.focus(client)
+        session.press(client, key, peers)
+        session.shell("paint()")
+        state = session.shell("snapshot()")
+        log(f"S1 {label}", state=state, client=client)
+        require(state["input"] == client[1] and state["bar"] == bar, state)
+        actual = window(state, unregistered)
+        original = window(before, unregistered)
+        require(all(actual[key] == original[key] for key in ("frame", "maximized", "fullscreen")), state)
+        return state
+
+    def initial(client):
+        w = poll("S1 window when shown", lambda: session.shell(f"initial({client[1]})"))
+        log("S1 when shown", window=w)
+        require(not w["fullscreen"] and not w["maximized"] and w["frame"] != before["monitor"], w)
+        return w
+
+    try:
+        session.extension(True)
+        session.focus(target)
+        poll("S1 initial registered window placed", lambda: session.shell("snapshot()"),
+             lambda s: placed(s, target) and s["bar"] == HIDDEN)
+        for client, key in [(target, "a"), (unregistered, "b"), (target, "c")]:
+            state = input_to("initial registration", client, key, HIDDEN if client == target else standard_bar)
+            require(placed(state, target), state)
+
+        config.write_text('{"app-ids":[]}\n', encoding="utf-8")
+        log("S1 user edit", path=str(config), contents=config.read_text(encoding="utf-8"))
+        require(placed(input_to("empty edit, original foot still controlled", target, "d", HIDDEN), target),
+                "S1 original foot lost placement before re-enable")
+        after_edit = session.launch("S1-foot-after-edit")
+        peers.append(after_edit)
+        initial(after_edit)
+        session.focus(after_edit)
+        poll("S1 still places new foot after edit", lambda: session.shell("snapshot()"),
+             lambda s: placed(s, after_edit) and s["bar"] == HIDDEN)
+        require(placed(input_to("empty edit, new foot still controlled", after_edit, "e", HIDDEN), after_edit),
+                "S1 new foot lost placement before re-enable")
+
+        session.extension(False)
+        session.extension(True)
+        for client, key in [(target, "f"), (after_edit, "g")]:
+            state = input_to("empty re-enable, old foot no longer suppresses bar", client, key, standard_bar)
+            require(placed(state, client), state)
+        after_empty = session.launch("S1-foot-after-empty")
+        peers.append(after_empty)
+        normal = initial(after_empty)
+        state = input_to("empty re-enable, new foot is excluded", after_empty, "h", standard_bar)
+        require(window(state, after_empty)["frame"] == normal["frame"] and not placed(state, after_empty), state)
+
+        config.write_bytes(registration)
+        log("S1 user edit", path=str(config), contents=config.read_text(encoding="utf-8"))
+        state = input_to("restored JSON, still enabled with empty registration", after_empty, "i", standard_bar)
+        require(window(state, after_empty)["frame"] == normal["frame"], state)
+        session.extension(False)
+        session.extension(True)
+        session.focus(after_empty)
+        poll("S1 restored registration places existing foot", lambda: session.shell("snapshot()"),
+             lambda s: all(placed(s, client) for client in (target, after_edit, after_empty)) and s["bar"] == HIDDEN)
+        state = input_to("restored registration after re-enable", after_empty, "j", HIDDEN)
+        require(all(placed(state, client) for client in (target, after_edit, after_empty)), state)
+        input_to("unregistered after restore", unregistered, "k", standard_bar)
+    finally:
+        config.write_bytes(registration)
+    session.extension(False)
+    for client in peers:
+        session.close(client)
+
+
 def v2(session):
     session.extension(False)
     standard = session.shell("snapshot()")
@@ -408,6 +495,7 @@ def main():
     try:
         session.evaluate((root / "shell-observer.js").read_text())
         session.extension(False)
+        s1(session)
         v5(session)
         v2(session)
         original = session.command("gsettings", "get", *FOCUS_PREFERENCE)
