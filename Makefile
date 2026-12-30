@@ -6,7 +6,14 @@ JS := $(wildcard *.js tests/*.js tests/*.mjs)
 SH := $(wildcard tests/*.sh)
 PY := $(wildcard tests/*.py)
 
-.PHONY: check test-unit test-integration test docker-build docker-test
+.PHONY: pack clean check test-unit test-integration test docker-build docker-test
+
+pack: $(filter-out extension.js prefs.js,$(wildcard *.js)) LICENSE
+	mkdir -p dist
+	gnome-extensions pack --force --out-dir=dist $(addprefix --extra-source=,$^) .
+
+clean:
+	rm -f dist/borderless-fullscreen@nejimakidoriiii.shell-extension.zip
 
 check:
 	@set -e; for file in $(JS); do node --check "$$file"; done
