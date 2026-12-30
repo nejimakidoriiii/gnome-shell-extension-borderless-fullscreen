@@ -31,6 +31,15 @@ export const Meta = {
     KeyBindingAction: {NONE: 0},
     KeyBindingFlags: {NONE: 0},
     external_binding_name_for_action: action => `external-grab-${action}`,
+    keybindings_set_custom_handler(name, handler) {
+        if (name === activeConfig.unavailableBuiltin)
+            return false;
+        if (handler === null)
+            activeConfig.customHandlers.delete(name);
+        else
+            activeConfig.customHandlers.set(name, handler);
+        return true;
+    },
     WaylandClient: class {
         static new(_context, _launcher) {
             return new this();
@@ -59,6 +68,12 @@ export const Meta = {
 
 export const Shell = {
     ActionMode: {NONE: 0, NORMAL: 1, OVERVIEW: 2, ALL: -1},
+    AppSystem: {get_default: () => ({
+        get_running: () => overview.dash._box.get_children().flatMap(item => {
+            const app = item.child?._delegate?.app;
+            return app?.get_windows().some(window => !window.skip_taskbar) ? [app] : [];
+        }),
+    })},
     util_set_hidden_from_pick(actor, hidden) {
         actor.hiddenFromPick = hidden;
     },
@@ -67,6 +82,10 @@ export const Shell = {
 export let panel;
 export let layoutManager;
 export let overview;
+export function getAppFavorites() {
+    return {isFavorite: id => overview.favorites.has(id)};
+}
+export const uiGroup = {get_children: () => []};
 export const wm = {
     allowKeybinding(name, modes) {
         activeConfig.allowedBindings.set(name, modes);
@@ -174,14 +193,46 @@ export const Gio = {
     },
 };
 
+export class AppSwitcherPopup {
+    constructor() {
+        this._init();
+    }
+
+    _init() {
+        const app = {};
+        const cachedWindows = global.get_window_actors().map(actor => actor.meta_window).filter(w => !w.skip_taskbar);
+        this._items = cachedWindows.length ? [{app, cachedWindows}] : [];
+        this._switcherList = {
+            _removeIcon: removed => {
+                const index = this._items.findIndex(item => item.app === removed);
+                if (index >= 0)
+                    this._items.splice(index, 1);
+            },
+        };
+    }
+}
+
+export class WindowSwitcherPopup {
+    _getWindowList() {
+        return global.get_window_actors().map(actor => actor.meta_window).filter(w => !w.skip_taskbar);
+    }
+}
+
 const modules = new Map([
     ['gi://Clutter', `export {Clutter as default} from ${JSON.stringify(import.meta.url)}`],
     ['gi://Gio', `export {Gio as default} from ${JSON.stringify(import.meta.url)}`],
     ['gi://GLib', `export {GLib as default} from ${JSON.stringify(import.meta.url)}`],
     ['gi://Meta', `export {Meta as default} from ${JSON.stringify(import.meta.url)}`],
     ['gi://Shell', `export {Shell as default} from ${JSON.stringify(import.meta.url)}`],
-    ['resource:///org/gnome/shell/ui/main.js', `export {panel, layoutManager, overview, wm} from ${JSON.stringify(import.meta.url)}`],
+    ['resource:///org/gnome/shell/ui/main.js', `export {panel, layoutManager, overview, uiGroup, wm} from ${JSON.stringify(import.meta.url)}`],
     ['resource:///org/gnome/shell/extensions/extension.js', `export {Extension} from ${JSON.stringify(import.meta.url)}`],
+    ['resource:///org/gnome/shell/ui/dash.js', 'export class DashIcon { activate(button) { this.app.activate(button); } }'],
+    ['resource:///org/gnome/shell/ui/appFavorites.js', `export {getAppFavorites} from ${JSON.stringify(import.meta.url)}`],
+    ['resource:///org/gnome/shell/ui/workspace.js',
+        'export class Workspace { _doAddWindow(window) { this._isOverviewWindow(window); } _isOverviewWindow(window) { return !window.skip_taskbar; } }'],
+    ['resource:///org/gnome/shell/ui/workspaceThumbnail.js', 'export class WorkspaceThumbnail {}'],
+    ['resource:///org/gnome/shell/ui/altTab.js',
+        `export {AppSwitcherPopup, WindowSwitcherPopup} from ${JSON.stringify(import.meta.url)}`],
 ]);
 
 export function loadExtension(t) {
@@ -256,6 +307,10 @@ class Window extends Signals {
 
     get_compositor_private() { return this.actor; }
     get_wm_class() { return this.appId; }
+    setAppId(appId) {
+        this.appId = appId;
+        this.emit('notify::wm-class', {name: 'wm-class'});
+    }
     get_client_type() { return Meta.WindowClientType.WAYLAND; }
     get_window_type() { return Meta.WindowType.NORMAL; }
     get_monitor() { return this.screen; }
@@ -345,7 +400,12 @@ class Window extends Signals {
         this.focus(this, timestamp);
     }
 
-    minimize() { this.setMinimized(true); }
+    minimize() {
+        if (this.can_minimize())
+            this.setMinimized(true);
+    }
+
+    can_minimize() { return !this.skip_taskbar; }
     unminimize() { this.setMinimized(false); }
 
     setMinimized(minimized) {
@@ -388,6 +448,7 @@ export function createShell(t, {scale = 1, single = false} = {}) {
         idles: new Map(),
         timerId: 0,
         allowedBindings: new Map(),
+        customHandlers: new Map(),
         spawn(client, argv) {
             if (config.spawnError)
                 throw config.spawnError;
@@ -446,8 +507,13 @@ export function createShell(t, {scale = 1, single = false} = {}) {
     ];
     if (single)
         monitors.pop();
-    layoutManager = Object.assign(new Signals(), {monitors, primaryIndex: monitors.length - 1});
-    overview = Object.assign(new Signals(), {visible: false});
+    layoutManager = Object.assign(new Signals(), {monitors, primaryIndex: monitors.length - 1, overviewGroup: uiGroup});
+    const dashItems = new Set();
+    const favorites = new Set();
+    overview = Object.assign(new Signals(), {
+        visible: false, favorites,
+        dash: {_box: {get_children: () => [...dashItems]}},
+    });
     Object.defineProperty(layoutManager, 'primaryMonitor', {
         get: () => layoutManager.monitors[layoutManager.primaryIndex],
     });
@@ -529,6 +595,8 @@ export function createShell(t, {scale = 1, single = false} = {}) {
             overview.visible = visible;
             overview.emit(visible ? 'showing' : 'hidden');
         },
+        dashItems,
+        favorites,
         stageChildren,
         panel,
         panelGeometryChanges,
@@ -542,6 +610,13 @@ export function createShell(t, {scale = 1, single = false} = {}) {
             if (binding !== undefined &&
                 config.allowedBindings.get(Meta.external_binding_name_for_action(binding)) & Shell.ActionMode.NORMAL)
                 display.emit('accelerator-activated', binding, null, ++timestamp);
+        },
+        maximizeFromKeyboard() {
+            const handler = config.customHandlers.get('maximize');
+            if (handler)
+                handler();
+            else
+                display.focus_window.maximize(Meta.MaximizeFlags.BOTH);
         },
         add({appId = 'foot', screen = layoutManager.primaryIndex, mode = 'normal', client} = {}) {
             const monitor = layoutManager.monitors[screen];

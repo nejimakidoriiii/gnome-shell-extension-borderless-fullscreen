@@ -10,6 +10,7 @@
 !panel.js
 !session.js
 !monitors.js
+!window-lists.js
 !tsconfig.json
 !tests/
 !tests/*.mjs

@@ -20,6 +20,7 @@ interface ShellWindow extends ShellSignals {
     is_fullscreen(): boolean;
     unmake_fullscreen(): void;
     readonly minimized: boolean;
+    readonly skip_taskbar: boolean;
     minimize(): void;
     unminimize(): void;
     activate(timestamp: number): void;
@@ -34,10 +35,55 @@ interface ShellWindow extends ShellSignals {
 
 interface ShellWindowActor extends ShellSignals {
     readonly meta_window: ShellWindow | null;
+    readonly mapped: boolean;
 }
 
 interface ShellActor extends ShellSignals {
     opacity: number;
+}
+
+interface ShellActorTree {
+    get_children(): ShellActorTree[];
+}
+
+interface SwitcherApp {
+    readonly state: number;
+    get_id(): string;
+    get_windows(): ShellWindow[];
+    can_open_new_window(): boolean;
+    activate_window(window: ShellWindow, timestamp: number): void;
+}
+
+interface SwitcherItem {
+    cachedWindows: ShellWindow[];
+    readonly app: SwitcherApp;
+    readonly window: ShellWindow;
+}
+
+interface SwitcherList extends ShellActorTree, ShellSignals {
+    readonly icons: SwitcherItem[];
+    readonly constructor: new (...args: unknown[]) => SwitcherList;
+    _removeIcon(app: SwitcherApp): void;
+    destroy(): void;
+}
+
+declare class ShellSwitcherPopup implements ShellActorTree {
+    get_children(): ShellActorTree[];
+    _items: SwitcherItem[];
+    _selectedIndex: number;
+    _currentWindow: number;
+    _thumbnailsFocused: boolean;
+    _thumbnails: {destroy(): void} | null;
+    _switcherList: SwitcherList;
+    _settings: {get_enum(key: string): number};
+    thumbnailsVisible: boolean;
+    _getWindowList(): ShellWindow[];
+    _select(index: number, windowIndex?: number): void;
+    _itemActivated(list: SwitcherList, index: number): void;
+    _itemEntered(list: SwitcherList, index: number): void;
+    _itemRemoved(list: SwitcherList, index: number): void;
+    add_child(list: SwitcherList): void;
+    destroy(): void;
 }
 
 declare const global: {
@@ -57,10 +103,14 @@ declare const global: {
     };
     get_window_actors(): ShellWindowActor[];
     get_pointer(): [number, number, number];
+    get_current_time(): number;
 };
 
 declare module 'gi://Clutter' {
     const Clutter: {
+        BUTTON_MIDDLE: number;
+        ModifierType: {CONTROL_MASK: number};
+        get_current_event(): {get_state(): number} | null;
         Clone: new (properties: {
             source: ShellWindowActor;
             opacity: number;
@@ -128,6 +178,7 @@ declare module 'gi://Meta' {
         KeyBindingAction: {NONE: number};
         KeyBindingFlags: {NONE: number};
         external_binding_name_for_action(action: number): string;
+        keybindings_set_custom_handler(name: string, handler: (() => void) | null): boolean;
         WaylandClient: {
             new: (context: object, launcher: object) => {
                 spawnv(display: typeof global.display, argv: string[]): import('gi://Gio').Subprocess;
@@ -144,6 +195,8 @@ declare module 'gi://Shell' {
     const Shell: {
         util_set_hidden_from_pick(actor: ShellActor, hidden: boolean): void;
         ActionMode: {NONE: number; NORMAL: number};
+        AppState: {RUNNING: number};
+        AppSystem: {get_default(): {get_running(): SwitcherApp[]}};
     };
     export default Shell;
 }
@@ -157,7 +210,51 @@ declare module 'resource:///org/gnome/shell/ui/main.js' {
         readonly panelBox: ShellActor;
         readonly primaryIndex: number;
         readonly monitors: (ShellRectangle & {index: number; geometry_scale: number})[];
+        readonly overviewGroup: ShellActorTree;
     };
-    export const overview: ShellSignals & {readonly visible: boolean};
+    export const overview: ShellSignals & {
+        readonly visible: boolean;
+        readonly dash: {
+            readonly _box: {
+                get_children(): {child?: {_delegate?: {app?: SwitcherApp}}; destroy(): void}[];
+            };
+        };
+        hide(): void;
+    };
     export const wm: {allowKeybinding(name: string, modes: number): void};
+    export const uiGroup: ShellActorTree;
+}
+
+declare module 'resource:///org/gnome/shell/ui/dash.js' {
+    export class DashIcon {
+        readonly app: SwitcherApp;
+        activate(button: number): void;
+    }
+}
+
+declare module 'resource:///org/gnome/shell/ui/appFavorites.js' {
+    export function getAppFavorites(): {isFavorite(appId: string): boolean};
+}
+
+declare module 'resource:///org/gnome/shell/ui/workspaceThumbnail.js' {
+    export class WorkspaceThumbnail {
+        _isOverviewWindow(actor: {get_meta_window(): ShellWindow}): boolean;
+        _doAddWindow(window: ShellWindow): void;
+        _doRemoveWindow(window: ShellWindow): void;
+    }
+}
+
+declare module 'resource:///org/gnome/shell/ui/altTab.js' {
+    export class AppSwitcherPopup extends ShellSwitcherPopup {
+        _init(): void;
+    }
+    export class WindowSwitcherPopup extends ShellSwitcherPopup {}
+}
+
+declare module 'resource:///org/gnome/shell/ui/workspace.js' {
+    export class Workspace {
+        readonly _skipTaskbarSignals: Map<ShellWindow, number>;
+        _doAddWindow(window: ShellWindow): void;
+        _isOverviewWindow(window: ShellWindow): boolean;
+    }
 }
