@@ -1,0 +1,120 @@
+REQ-001:
+  text: 管理対象だけに適用
+  gherkin: true # 同一IDの差
+  quint: false # 対象の所属は固定し切替は005・006
+  alloy: true # 窓と制限対象の集合
+  lean: false # 集合の境界を検査し一般証明の指定なし
+REQ-002:
+  text: 五一覧から常時除外
+  gherkin: true # 表示・選択
+  quint: true # 過渡状態を含む不変条件
+  alloy: false # 時間に依存する出力
+  lean: false # 実描画は論理証明だけでは判断できない
+REQ-003:
+  text: 通常窓の表示と選択
+  gherkin: true # 標準との比較
+  quint: false # 管理外の外部出力
+  alloy: false # 所属制約は001
+  lean: false # 標準動作との実測比較
+REQ-004:
+  text: 固定登録維持
+  gherkin: true # 固定状態
+  quint: false # 登録操作をモデル化しない外部設定
+  alloy: false # 登録数に制約なし
+  lean: false # 設定の前後比較で判定
+REQ-005:
+  text: 無効化
+  gherkin: true # 標準復帰
+  quint: true # 有効状態の変更
+  alloy: false # 時系列の操作
+  lean: false # 切替例と実測で判定
+REQ-006:
+  text: 再有効化
+  gherkin: true # 引継ぎ結果
+  quint: true # 再適用
+  alloy: false # 時系列の操作
+  lean: false # 引継ぎ例で判定
+REQ-007:
+  text: 五操作で窓不変
+  gherkin: true # 窓状態
+  quint: true # 入力先による操作抑止
+  alloy: false # 操作直前に依存
+  lean: false # 有限操作と実測で判定
+REQ-008:
+  text: 押下不送信
+  gherkin: true # アプリ受信
+  quint: false # 外部配送結果
+  alloy: false # 関係の制約なし
+  lean: false # 実入力で判定
+REQ-009:
+  text: 端末入力なし
+  gherkin: true # 端末受信
+  quint: false # 外部出力
+  alloy: false # 関係の制約なし
+  lean: false # 端末観測で判定
+REQ-010:
+  text: 別機能維持
+  gherkin: true # 機能の実行
+  quint: false # 外部割り当ての対照
+  alloy: false # 割り当て構造の指定なし
+  lean: false # 対照例で判定
+REQ-011:
+  text: 専用キーで最小化
+  gherkin: true # 表示変化
+  quint: true # 入力先からの遷移
+  alloy: false # 操作順に依存
+  lean: false # 同一窓の遷移確認
+REQ-012:
+  text: 専用キーで同じ窓を復元
+  gherkin: true # 同一性
+  quint: true # 最小化からの遷移
+  alloy: false # 事前状態に依存
+  lean: false # 同一窓の遷移確認
+REQ-013:
+  text: 他経路の最小化抑止
+  gherkin: true # 抑止可否
+  quint: false # 可否は外部経路ごとに実測
+  alloy: false # 関係の制約なし
+  lean: false # 完全禁止ではない
+REQ-014:
+  text: 残る操作と理由
+  gherkin: true # 報告の内容
+  quint: false # 報告のみ
+  alloy: false # 構造要件なし
+  lean: false # 報告を照合
+REQ-015:
+  text: 他経路の復元
+  gherkin: true # 標準復元
+  quint: false # GNOME の外部処理
+  alloy: false # 関係の制約なし
+  lean: false # 標準との比較
+REQ-016:
+  text: 無関係な動作維持
+  gherkin: true # 回帰比較
+  quint: false # 既存機能全体の外部比較
+  alloy: false # 所属は001で扱う
+  lean: false # 実装の回帰試験で判定
+REQ-017:
+  text: ルート記録廃止
+  gherkin: true # ファイルの有無
+  quint: false # 配布物の検査
+  alloy: false # 単一パスの不在
+  lean: false # ファイルを直接確認
+REQ-018:
+  text: 参照依存の除去
+  gherkin: true # 記録なしでの利用
+  quint: false # 静的検査
+  alloy: false # 固定文書への参照検索で特定
+  lean: false # 検索と実行で判定
+REQ-019:
+  text: 手順維持
+  gherkin: true # 手順を参照
+  quint: false # 文書の確認
+  alloy: false # 手順の内容を比較
+  lean: false # 文書を照合
+REQ-020:
+  text: 結果と限界
+  gherkin: true # 作業報告
+  quint: false # 報告のみ
+  alloy: false # 構造要件なし
+  lean: false # 記載内容を照合
