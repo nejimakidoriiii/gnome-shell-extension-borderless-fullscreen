@@ -1,175 +1,357 @@
-import {hasPlacement, requestPlacement} from './placement.js';
-import {isCandidate} from './selection.js';
+import GLib from 'gi://GLib';
+
+import {DisplayTargets} from './monitors.js';
+import {hasPlacement, requestPlacement, restoreNormalState} from './placement.js';
+
+const WINDOW_WARNING_SECONDS = 5;
 
 export class WindowController {
     #layout;
     #display;
     #stage;
+    #overview;
     #panel;
-    #meta;
-    #registered;
+    #session;
+    #config;
     #keepPainting;
+    #targets;
     #signals = [];
-    #windows = new Map();
-    #unshown = new Map();
-    #considered = new WeakSet();
+    #pendingWindows = new Map();
+    #windowSignals = [];
+    #warning = 0;
     #running = false;
+    #keyRestoring = false;
+    #pendingFocus = false;
+    #monitorSignal = 0;
+    #pendingPlacement = null;
+    #restore = 0;
+    #workspaceStick = false;
 
-    constructor({layout, display, stage, panel, meta, registered, keepPainting}) {
+    constructor({layout, display, stage, overview, panel, session, config, keepPainting}) {
         this.#layout = layout;
         this.#display = display;
         this.#stage = stage;
+        this.#overview = overview;
         this.#panel = panel;
-        this.#meta = meta;
-        this.#registered = registered;
+        this.#session = session;
+        this.#config = config;
         this.#keepPainting = keepPainting;
+        this.#targets = new DisplayTargets(layout);
     }
 
     start(actors) {
         this.#running = true;
-        this.#connect(this.#layout, 'monitors-changed', () => this.stop());
-        this.#connect(this.#display, 'window-created', (_display, window) => this.#watchShown(window));
+        this.#refreshDisplays();
+        this.#connect(this.#layout, 'monitors-changed', () => this.#refreshDisplays());
+        this.#connect(this.#display, 'window-created', (_display, window) => this.#watch(window));
         this.#connect(this.#display, 'notify::focus-window', () => this.#updatePanel());
         this.#connect(this.#stage, 'notify::key-focus', () => this.#updatePanel());
         this.#connect(this.#stage, 'notify::is-grabbed', () => this.#updatePanel());
         this.#connect(this.#display, 'grab-op-begin', (_display, window) => {
-            const entry = this.#windows.get(window);
-            if (entry)
-                entry.grabFrame = window.get_frame_rect();
+            if (window === this.#session.window)
+                this.#releasePlacement();
         });
-        this.#connect(this.#display, 'grab-op-end', (_display, window) => {
-            const entry = this.#windows.get(window);
-            if (!entry || !entry.grabFrame)
-                return;
-            const before = entry.grabFrame;
-            const after = window.get_frame_rect();
-            entry.grabFrame = null;
-            if (after.x !== before.x || after.y !== before.y ||
-                after.width !== before.width || after.height !== before.height)
-                this.#exclude(entry);
-            else
-                this.#windowChanged(window, entry);
-        });
-
-        for (const actor of actors)
-            this.#consider(actor.meta_window);
-        this.#updatePanel();
+        for (const signal of ['showing', 'hidden'])
+            this.#connect(this.#overview, signal, () => this.#updatePanel());
+        const window = this.#session.window;
+        if (window) {
+            this.#session.setTarget(this.#targets.atIndex(window.get_monitor()));
+            this.#attach(window);
+        } else if (this.#session.occupied) {
+            this.#scheduleWarning();
+            for (const actor of actors) {
+                if (actor.meta_window && this.#consider(actor.meta_window))
+                    break;
+            }
+        }
     }
 
     stop() {
         this.#running = false;
-        for (const [owner, id] of this.#signals.splice(0))
-            owner.disconnect(id);
-        for (const window of this.#unshown.keys())
-            this.#unwatchShown(window);
-        for (const [window, entry] of this.#windows)
-            this.#forget(window, entry);
+        this.#clearWarning();
+        const window = this.#session.window;
+        if (window) {
+            this.#session.setListed(window, true);
+            if (this.#workspaceStick)
+                window.unstick();
+        }
+        this.#detach();
+        this.#disconnect(this.#signals);
+        for (const candidate of this.#pendingWindows.keys())
+            this.#unwatch(candidate);
         this.#panel.setSuppressed(false);
+    }
+
+    press(timestamp) {
+        if (!this.#config)
+            return;
+        const window = this.#session.window;
+        if (!window) {
+            if (!this.#session.occupied) {
+                this.#session.start(this.#config, this.#targets.atPointer());
+                if (this.#session.occupied)
+                    this.#scheduleWarning();
+            }
+            return;
+        }
+        if (!window.minimized && this.#inputWindow() === window) {
+            window.minimize();
+            return;
+        }
+        const target = window.minimized ? this.#targets.atPointer() : this.#targets.atIndex(window.get_monitor());
+        const destination = this.#targets.resolve(target);
+        if (!destination)
+            return;
+        this.#cancelRestore();
+        this.#keyRestoring = window.minimized;
+        try {
+            if (this.#keyRestoring)
+                window.unminimize();
+            this.#place(window, destination);
+            window.activate(timestamp);
+        } finally {
+            this.#keyRestoring = false;
+        }
     }
 
     #connect(owner, signal, callback) {
         this.#signals.push([owner, owner.connect(signal, callback)]);
     }
 
-    #watchShown(window) {
-        if (!this.#running || this.#considered.has(window) || this.#unshown.has(window))
+    #disconnect(signals) {
+        for (const [owner, id] of signals.splice(0))
+            owner.disconnect(id);
+    }
+
+    #watch(window) {
+        if (!this.#session.occupied || this.#session.window)
             return;
-        this.#unshown.set(window, [
-            window.connect('shown', () => this.#consider(window)),
-            window.connect('unmanaged', () => this.#unwatchShown(window)),
+        this.#pendingWindows.set(window, [
+            window.connect('shown', () => {
+                this.#unwatch(window);
+                this.#consider(window);
+            }),
+            window.connect('unmanaged', () => this.#unwatch(window)),
         ]);
     }
 
-    #unwatchShown(window) {
-        const signals = this.#unshown.get(window);
-        if (!signals)
-            return;
-        this.#unshown.delete(window);
-        for (const id of signals)
-            window.disconnect(id);
+    #unwatch(window) {
+        const ids = this.#pendingWindows.get(window);
+        if (ids) {
+            this.#pendingWindows.delete(window);
+            for (const id of ids)
+                window.disconnect(id);
+        }
     }
 
     #consider(window) {
-        if (!this.#running || !window || this.#considered.has(window))
-            return;
-        const newlyShown = this.#unshown.has(window);
-        this.#unwatchShown(window);
-        this.#considered.add(window);
-        const {primaryIndex, primaryMonitor} = this.#layout;
-        if (!primaryMonitor || !isCandidate(this.#registered, window, primaryIndex, this.#meta))
-            return;
+        if (!this.#session.claim(window))
+            return false;
 
-        const entry = {
-            state: 'requesting',
-            monitor: primaryMonitor,
-            grabFrame: null,
-            signals: [],
-            releasePainting: null,
-        };
-        this.#windows.set(window, entry);
-        entry.signals.push(window.connect('unmanaged', () => {
-            this.#forget(window, entry);
+        this.#clearWarning();
+        for (const candidate of this.#pendingWindows.keys())
+            this.#unwatch(candidate);
+        this.#attach(window);
+        this.#pendingFocus = true;
+        const destination = this.#targets.resolve(this.#session.target);
+        this.#placeAndFocus(window, destination);
+        return true;
+    }
+
+    #attach(window) {
+        const listen = (signal, callback) => this.#windowSignals.push([window, window.connect(signal, callback)]);
+        listen('unmanaged', () => {
+            this.#detach();
+            this.#pendingFocus = false;
             this.#updatePanel();
-        }));
-        for (const signal of ['position-changed', 'size-changed', 'notify::maximized-horizontally',
-            'notify::maximized-vertically', 'notify::fullscreen']) {
-            entry.signals.push(window.connect(signal, () => this.#windowChanged(window, entry)));
+        });
+        listen('notify::on-all-workspaces', () => {
+            if (this.#running)
+                this.#keepOnActiveWorkspace(window);
+        });
+        listen('notify::minimized', () => {
+            this.#session.setListed(window, !window.minimized);
+            if (window.minimized) {
+                this.#cancelRestore();
+                this.#releasePlacement();
+            } else if (!this.#keyRestoring) {
+                this.#restore = GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
+                    this.#restore = 0;
+                    this.#place(window, this.#targets.atIndex(window.get_monitor()));
+                    return GLib.SOURCE_REMOVE;
+                });
+            }
+            this.#updatePanel();
+        });
+        for (const signal of ['notify::fullscreen', 'notify::maximized-horizontally', 'notify::maximized-vertically']) {
+            listen(signal, () => {
+                if (window.is_fullscreen() || window.get_maximized() !== 0)
+                    this.#releasePlacement();
+            });
         }
-
-        try {
-            if (newlyShown && window !== this.#display.focus_window && !hasPlacement(window, primaryMonitor))
-                entry.releasePainting = this.#keepPainting(window);
-            requestPlacement(window, primaryMonitor, this.#meta.MaximizeFlags.BOTH);
-        } catch (error) {
-            this.#forget(window, entry);
-            throw error;
+        for (const signal of ['position-changed', 'size-changed']) {
+            listen(signal, () => {
+                const pending = this.#pendingPlacement;
+                if (pending?.normalizing && signal === 'size-changed')
+                    this.#finishNormalization(window, pending);
+                else if (pending && !pending.normalizing && hasPlacement(window, pending.monitor))
+                    this.#releasePlacement();
+                this.#updatePanel();
+            });
         }
-        if (this.#windows.get(window) === entry) {
-            entry.state = 'pending';
-            this.#windowChanged(window, entry);
-        }
-    }
-
-    #forget(window, entry) {
-        this.#windows.delete(window);
-        this.#releasePainting(entry);
-        for (const id of entry.signals)
-            window.disconnect(id);
-    }
-
-    #exclude(entry) {
-        entry.state = 'excluded';
-        this.#releasePainting(entry);
+        this.#monitorSignal = this.#display.connect('window-entered-monitor', (_display, _index, entered) => {
+            if (entered !== window)
+                return;
+            const monitors = this.#layout.monitors;
+            GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
+                if (this.#running && this.#session.window === window && monitors === this.#layout.monitors &&
+                    !this.#pendingPlacement && !this.#pendingFocus && !window.minimized) {
+                    const target = this.#targets.atIndex(window.get_monitor());
+                    if (target)
+                        this.#session.setTarget(target);
+                }
+                return GLib.SOURCE_REMOVE;
+            });
+            this.#updatePanel();
+        });
+        this.#keepOnActiveWorkspace(window);
+        if (window.minimized)
+            this.#session.setListed(window, false);
         this.#updatePanel();
     }
 
-    #releasePainting(entry) {
-        const release = entry.releasePainting;
-        entry.releasePainting = null;
-        release?.();
+    #detach() {
+        this.#workspaceStick = false;
+        this.#cancelRestore();
+        this.#disconnect(this.#windowSignals);
+        if (this.#monitorSignal) {
+            this.#display.disconnect(this.#monitorSignal);
+            this.#monitorSignal = 0;
+        }
+        this.#releasePlacement();
     }
 
-    #windowChanged(window, entry) {
-        if (entry.state === 'requesting' || entry.state === 'excluded')
-            return;
-
-        if (window.get_maximized() !== 0 || window.is_fullscreen()) {
-            this.#exclude(entry);
-        } else if (hasPlacement(window, entry.monitor)) {
-            if (entry.state === 'pending' && !entry.grabFrame) {
-                entry.state = 'controlled';
-                this.#releasePainting(entry);
-                this.#updatePanel();
-            }
-        } else if (entry.state === 'controlled') {
-            this.#exclude(entry);
+    #cancelRestore() {
+        if (this.#restore) {
+            GLib.source_remove(this.#restore);
+            this.#restore = 0;
         }
     }
 
+    #keepOnActiveWorkspace(window) {
+        if (!window.is_on_all_workspaces()) {
+            this.#workspaceStick = true;
+            window.stick();
+        }
+    }
+
+    #placeAndFocus(window, destination) {
+        this.#place(window, destination);
+        if (destination && this.#pendingFocus && !window.minimized) {
+            this.#pendingFocus = false;
+            window.activate(this.#display.get_current_time_roundtrip());
+        }
+        this.#updatePanel();
+    }
+
+    #place(window, destination) {
+        if (destination !== undefined)
+            this.#session.setTarget(destination);
+        this.#releasePlacement();
+        if (!destination || hasPlacement(window, destination.monitor))
+            return;
+        const {monitor} = destination;
+        const normalizing = window.is_fullscreen() || window.get_maximized() !== 0;
+        const pending = {monitor, normalizing, source: 0, release: this.#keepPainting(window)};
+        this.#pendingPlacement = pending;
+        if (normalizing) {
+            pending.source = GLib.timeout_add_seconds(GLib.PRIORITY_DEFAULT, 1, () => {
+                pending.source = 0;
+                this.#finishNormalization(window, pending);
+                return GLib.SOURCE_REMOVE;
+            });
+            restoreNormalState(window);
+        } else {
+            this.#requestPlacement(window, monitor);
+        }
+    }
+
+    #finishNormalization(window, pending) {
+        if (pending.source)
+            GLib.source_remove(pending.source);
+        pending.source = GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
+            pending.source = 0;
+            pending.normalizing = false;
+            this.#requestPlacement(window, pending.monitor);
+            return GLib.SOURCE_REMOVE;
+        });
+    }
+
+    #requestPlacement(window, monitor) {
+        if (!hasPlacement(window, monitor))
+            requestPlacement(window, monitor);
+        if (this.#pendingPlacement && hasPlacement(window, monitor))
+            this.#releasePlacement();
+    }
+
+    #releasePlacement() {
+        const pending = this.#pendingPlacement;
+        this.#pendingPlacement = null;
+        if (pending) {
+            if (pending.source)
+                GLib.source_remove(pending.source);
+            pending.release();
+        }
+    }
+
+    #refreshDisplays() {
+        this.#targets.refresh(() => {
+            if (!this.#running)
+                return;
+            const previous = this.#session.target;
+            const destination = this.#targets.resolve(previous);
+            const window = this.#session.window;
+            const before = previous?.monitor;
+            const after = destination?.monitor;
+            const geometryChanged = !before || !after || before.x !== after.x || before.y !== after.y ||
+                before.width !== after.width || before.height !== after.height ||
+                before.geometry_scale !== after.geometry_scale;
+            if (window && !window.minimized && (geometryChanged || this.#pendingFocus))
+                this.#placeAndFocus(window, destination);
+            else {
+                if (destination !== undefined)
+                    this.#session.setTarget(destination);
+                this.#updatePanel();
+            }
+        });
+    }
+
+    #scheduleWarning() {
+        this.#clearWarning();
+        this.#warning = GLib.timeout_add_seconds(GLib.PRIORITY_DEFAULT, WINDOW_WARNING_SECONDS, () => {
+            this.#warning = 0;
+            if (this.#session.occupied && !this.#session.window)
+                console.warn('Borderless Fullscreen: still waiting for the dedicated window');
+            return GLib.SOURCE_REMOVE;
+        });
+    }
+
+    #clearWarning() {
+        if (this.#warning) {
+            GLib.source_remove(this.#warning);
+            this.#warning = 0;
+        }
+    }
+
+    #inputWindow() {
+        return this.#overview.visible || this.#stage.get_key_focus() || this.#stage.get_grab_actor()
+            ? null : this.#display.focus_window;
+    }
+
     #updatePanel() {
-        const inputWindow = this.#stage.get_key_focus() === null &&
-            this.#stage.get_grab_actor() === null ? this.#display.focus_window : null;
-        this.#panel.setSuppressed(this.#running &&
-            this.#windows.get(inputWindow)?.state === 'controlled');
+        const window = this.#session.window;
+        this.#panel.setSuppressed(this.#running && window !== null && !window.minimized &&
+            this.#inputWindow() === window && window.get_monitor() === this.#layout.primaryIndex &&
+            this.#layout.primaryIndex >= 0);
     }
 }

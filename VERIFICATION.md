@@ -1,6 +1,105 @@
 # 検証結果と後続実機手順
 
-## 実行と証拠
+## Issue #5 のレビュー修正：引用された空の専用ID
+
+- V005・V007〜009（`TEST-NEW-tests-dedicated-window-L348`）：単体試験 `validates the effective foot app ID: quoted empty override replaces matching ID` で、設定ID `dedicated` と `["foot","--app-id=dedicated","-o","app-id=\"\""]` を指定して有効化し、F1を押下した。引用解除後の空文字を無視すると先行IDで起動する条件で、警告あり、起動0件、読込み以外の設定操作0件、設定バイト不変を確認した。本番実装は変更していない。
+- 仕様版 `58f0a7be2b84868df81654ed5765ebbddc0a4079`。`make docker-build` と続く `make docker-test` はともに終了0。イメージ `sha256:f3a922a91d6d6666e0907477b6c6ef661f29c3eb646fd02d44831c1864a6351d`。Debian 13、GNOME Shell・Mutter 48.7、foot 1.21.0。静的・型・構文、Node 144件、Python 1件、B01〜B11、隔離仮想Wayland統合が成功した。証拠は `fix4-docker-build.log`、`fix4-docker-test.log`、`fix4-unit.log`。空文字の追加条件の証拠は単体試験であり、仮想環境や実機で同じ条件を試した結果ではない。
+
+## Issue #5 のレビュー修正：foot の実効ID
+
+- 仕様版は `58f0a7be2b84868df81654ed5765ebbddc0a4079`。`make docker-build` → `make docker-test` はともに終了0。イメージ `sha256:587191268875b296b0aca9520ebc096a94035b85a220510cd975fa362f3d435d`、Debian 13、GNOME Shell・Mutter 48.7、foot 1.21.0。静的・型・構文、Node 143件、Python 1件、B01〜B11、仮想 Wayland 統合が成功（`fix3-docker-build.log`、`fix3-docker-test.log`）。
+- V005/V007–010/V016 単体：`validates the effective foot app ID` の26条件。修正前は11件失敗し、上書きだけの有効な設定の誤拒否と、後続上書きで不一致になった設定の誤起動を検出（`fix3-before-unit.log`）。修正後は全26条件が成功。短・長の分離／結合、指定順の逆転、複数上書き、引用符・空白・エスケープ、別用途の値、オプション解析終了後を比較。受理時は元の配列で起動1件、拒否時は警告・起動0件・書込み0件。既存の直接指定と別アプリの先頭位置引数も回帰確認。
+- V005/V009/V010/V016 仮想 Wayland：`foot_id_overrides` で上書きのみ、直接指定が最後、上書きが最後で一致する3条件をF1から実行。押下前は対象の窓・子プロセスなし。通知直後と安定後を記録し、元の実引数、起動1件、実窓のID `borderless-test-dedicated`、通常窓の矩形 `[0,0,1280,800]` と入力先を照合。窓識別子は条件順に5・7・9で、各窓を最小化して同じ窓を復元・終了した。設定バイトは不変。
+- V005/V007–009 仮想 Wayland：`rejected_settings` の `override-mismatch` では `--app-id=borderless-test-dedicated -o app-id=other` を拒否。F1は普通端末へ届き、該当子プロセスなし、普通窓の集合は操作前後ともID 1のみ、警告あり、設定バイト不変。直接指定と上書きの順序だけを変えた事前調査では、footの実窓IDは順に `dedicated` と `other`。これらは仮想環境の観測であり、実機の入力・画面確認は行っていない。
+
+## Issue #5 のレビュー修正の検証
+
+- 最終修正版: `make docker-build` → `make docker-test` はともに終了 0。イメージ `sha256:2649133c4ee84f81c0f913b9d56a82f49b8972d0d41e86938491af40e800cfc4`。Debian 13、GNOME Shell 48.7、Mutter 48.7、foot 1.21.0。静的・型・構文検査、Node 117件、Python 1件、隔離仮想 Wayland 統合が成功。証拠は `fix2-docker-build.log`、`fix2-docker-test.log`。
+- V028/V057: `preserves the press-time output` は初回 D-Bus 応答の到着時点、内容（旧・新構成）、窓出現順、切断対象を制御する7条件。修正前は4条件で誤配置、対照3条件は成功（`fix2-before-unit.log`）。修正後は全7条件が成功。押下先 DP-2 が残る5条件では論理番号1→0、配置履歴1件、最終矩形 `[1600,0,1536,960]`。DP-2 自体を切断した2条件では HDMI-1、論理番号1、矩形 `[3136,0,1600,1000]`。いずれも入力先は専用窓、起動1件。表示済みの Focused・Blurred でも残存先再配置後の入力先を維持した。
+- V056/V058–060: 対象消失・全消失を Starting・Focused・Blurred で別々に試験。全消失時は配置を待ち、同じ窓または同じ起動要求を現在の主画面へ配置した。最小化中は構成変更で復元なし。出力名が未確認で構成が変わった場合も、主画面への代替・入力先指定・重複起動はなかった。未識別の出力の同一性は推定しない。
+- 同期 API: `displayIdentification` は仮想 Wayland で `peek_stage_views()` の `Meta-0 → 0` と D-Bus の同じ対応を観測した。3台の仮想出力を使った別の調査では `Meta-0` を一時構成から除外し、`monitors-changed` 通知内で `Meta-1: 1→0`、`Meta-2: 2→1` を観測（`fix2-stage-probe.log`）。物理出力の切断は未実施。
+- V005/V031: 先頭位置引数の一致・欠落・不一致、foot の既存形式と拒否条件を最終版で回帰確認した。仮想 Wayland の別クライアントで位置引数と実窓のIDを確認。WS1 の Idle 初回押下では通知前・直後・表示安定後がすべて1で起動1件。B01〜B11 もすべて成功した。
+
+### 前回の修正と再現記録
+
+- `make docker-build` と同イメージでの `make docker-test` はともに終了 0。イメージは `sha256:a5edff73b1480403e95ec7084e39ce5b570c01bceefdf326f81e3bf7a98f5646`。Debian 13、GNOME Shell 48.7-0+deb13u2、Mutter 48.7-0+deb13u1、foot 1.21.0-2。静的・型・構文検査、Node 108件、Python 1件、仮想 Wayland 統合が成功。実行ログは `fix-docker-build.log` と `fix-docker-test.log`。
+- V005: `tests/dedicated-window.test.mjs` の `validates a … leading positional app ID` で、一致する先頭位置引数は配列どおり1回起動し、欠落・不一致は警告・起動0・設定バイト不変。foot のオプション形式と不正入力の判定は維持。`tests/shell-cases.py` の `changed_command` は実プロセス引数 `["/usr/bin/python3","/opt/borderless-fullscreen/tests/test-window.py","org.example.BorderlessTest"]` と、起動・復元時の窓ID 4、アプリID `org.example.BorderlessTest`、矩形 `[0,0,1280,800]` を記録。`dedicated_only` は既存オプション形式を継続して検証。
+- V031: `tests/dedicated-window.test.mjs` の `keeps workspace 1 when the first key notification starts a dedicated window` で、Idle の初回通知前、通知直後、所有確認済み窓の表示安定後の現在ワークスペースがいずれも1。起動1件と同じ窓への入力先指定を確認。
+- V028/V057 の初回画面識別競合は未解消。3画面で押下先を DP-2、主画面を HDMI-1 とした切り分けでは、初回応答が押下前なら DP-1 切断後も DP-2 に配置した。押下・切断後に初回応答を受けた場合は、応答が旧・新いずれの構成を含んでも、窓出現が応答の前・後いずれでも HDMI-1 に配置した。DP-2 自体を切断した対照では HDMI-1 に配置した。通常の Docker 試験の成功は、この競合が解消された証拠ではない。
+
+## Issue #5 の実行結果
+
+- 仕様版: `58f0a7be2b84868df81654ed5765ebbddc0a4079` の `specs/5`。対象は同コミットに今回の作業差分を適用した版。
+- `make docker-build </dev/null` は終了 0。イメージは `sha256:c06f7c307de48bab18d5af70530fe764e769fe6ba5ed519266d475bc1e97ebc7`。
+- 同イメージの `make docker-test </dev/null` は終了 0。`check`、Node 101 件、Python 1 件、仮想 Wayland の統合試験が成功。Debian 13、GNOME Shell 48.7-0+deb13u2、Mutter 48.7-0+deb13u1、foot 1.21.0-2 を使用。
+- 単体は論理座標と GNOME API ダブルの副作用を比較した。統合は非 root、一時 HOME、隔離 D-Bus、ネットワークなし、単一 1280×800 仮想画面で実施した。ビルド・実行の証拠は作業ログ `implement-docker-build.log` と `implement-docker-test.log`。後者には試験名と、以下の V 番号を持つ JSON 観測記録が出る。
+
+### 要求・条件と証拠
+
+V 番号は同番号の REQ に対応する。単体の欄は `tests/dedicated-window.test.mjs`、仮想の欄は `tests/shell-cases.py` と試験ログを参照する。V034 の直接配置とパネル状態復元には `tests/modules.test.mjs` も使用した。
+
+| V 番号 | 条件・観測結果と判定 | 証拠 |
+|---|---|---|
+| V001–002 | 絶対パスと未指定・空・相対を別試行。選択した設定のキーだけで対応する引数が渡った | `launches using the selected config` |
+| V003–005 | 3鍵の単独欠落、非配列・空・非文字列、ID 指定なし・不一致・上書き・タイトル・終端後を拒否。長短・分離結合の有効引数を保持 | `warns and does not start or rewrite settings`、`passes the app ID option` |
+| V006–009 | 旧登録だけ、破損 JSON、実際の F1 登録競合を別試行。警告あり、起動0、普通窓ID・矩形・属性と設定バイトに変化なし | `rejected_settings` |
+| V010 | 単純・空白とリテラル引数を配列比較。仮想 Wayland で Shell の直接の子プロセスを特定し、`$HOME` を含む `cmdline` を設定と一致確認 | `executes the dedicated app directly`、`dedicated_foot` |
+| V011–014 | 単画面・複数画面・複数WSで同一窓、普通窓0→3、同種・異種・共存を比較。同じIDでも未所有、所有していても別IDなら操作なし。仮想の普通窓ID 1 の矩形 `[290,166,700,500]` は不変 | `uses the only screen`、`keeps one … dedicated window`、`preserves ordinary windows`、`ignores repeated key notifications`、`dedicated_foot` |
+| V015 | 待機失敗で存在を確定できないとき、次の通知でも起動1件のまま | `does not launch again after a wait failure` |
+| V016–019 | 未起動の押下で1件、出現遅延中の再押下も1件、出現で入力先ID 2、次の押下で同じIDが最小化 | `ignores repeated key notifications`、B01–B11、`dedicated_foot` |
+| V020–021 | 遮蔽なし・一部・完全を別試行。同一IDを前面化し、最小化後も同一IDで復元。仮想では起動と復元の入力先がID 2 | `raises the same blurred window`、`minimizes, restores on the other screen`、`dedicated_foot` |
+| V022–023 | 同期起動例外・窓出現前終了後は次の通知で再試行。仮想ではID 2 の窓・子プロセス終了後に新しいID 4 が起動し、最後のID 6 も閉じる操作で終了 | `retries a synchronous launch failure`、`allows a new launch after the tracked app exits`、`changed_command`、`dedicated_only` |
+| V024–027 | 警告後も起動1件。通知なしによる再操作はなく、通知ごとに状態遷移。最小化操作の履歴に入力先指定なし | `warns about a delayed window without restarting` |
+| V028–030 | 単画面、および主副で起動・キー復元。押下直後のポインター移動は結果を変えず、Blurred は元画面 | `uses the only screen`、`launch and key restore on monitor`、B01–B11 |
+| V031–033 | 表示中／最小化中、画面と最小化を保ってWSを移動。仮想でWS 0→1→0、WS 1 でキー最小化・復元しても現在WSは1。入力喪失だけでは矩形・最小化を変更しない | `keeps one … dedicated window`、`minimizes, restores on the other screen`、`dedicated_foot` |
+| V034–036 | 起動・復元のフレームとバッファ `[0,0,1280,800]`、作業領域は前後とも `[0,32,1280,768]`。全域配置に最大化・全画面化を使う操作なし | `a placement request is not treated as a confirmed client rectangle`、`dedicated_foot` の `placement_history`、B01–B11 |
+| V037–039 | inotify は自己検査の書込み・置換を検知し、測定中は `events=[] contents_unchanged=True`。透過設定 `alpha=0.85` は不変。復元前後に foot PID 407、シェル PID 408、ジョブ PID 413 を維持、同ジョブのサンプルは順序2→4 | `maintains the foot configuration`、`dedicated_foot`、V037 監視ログ |
+| V040–043 | 主画面、初期配置確定前、縮小、他窓・Shell からの入力再取得を比較。副画面では抑止なし。仮想でパネル位置のクリックが専用端末のマウス入力に到達。Overview、両 Switcher、Shell メニューで描画が戻り、専用窓への入力復帰後は再び抑止。Switcher 中のピック結果には切替UI自身が影響する | `suppresses the panel on primary input`、`restores panel input during a Shell grab`、`returns the panel to standard presentation`、`leaves the panel standard on the secondary screen`、`dedicated_foot` |
+| V044–045 | キーと外部最小化・復元を比較。仮想の Application Switcher の同グループ `[2,1]→[1]→[2,1]`、Window Switcher `[2,1]→[1]→[2,1]`、Overview `[1,2]→[1]→[1,2]`。専用窓だけの場合は三一覧とも空になり、同じ窓を復元 | `reapplies full geometry on a GNOME restore`、`assert_lists`、`dedicated_only` |
+| V046–050 | 表示中・最小化中に無効化しても子プロセスとID 2が存続し、パネル・一覧・拡張が付与した全WS表示は標準に戻る。F1→F2、引数・ID変更後も既存窓は維持し、次回だけ別クライアントを起動 | `keeps the same … window across disable`、`disable does not clear a workspace setting the extension did not add`、`dedicated_foot`、`changed_command` |
+| V051–054 | 手動移動・拡縮・Super＋上下左右の状態と復帰先を検査。仮想では縮小 `[60,60,1080,620]`、左右 `[0,32,640,768]`／`[640,32,640,768]`、最大化を観測し、前面化・外部復元で `[0,0,1280,800]` に復帰 | `allows … before the next focus or restore operation`、`restores a manually shrunken window to another monitor`、`reapplies full geometry on a GNOME restore`、`dedicated_foot` |
+| V055–060 | 解像度と倍率を分け、Starting・Focused・Blurred で対象出力消失と全消失を検査。残存出力の再採番、画面ゼロで配置なし、再接続時の主画面、最小化中の全変更で復元しないことを確認。仮想の単画面は基準値であり、実出力の切断ではない | `reconfigures the same shown window`、`uses the primary after loss`、`keeps the target output`、`never restores a minimized window`、`keeps a minimized window and its process`、`dedicated_foot` |
+
+B01–B11 は `tests/dedicated-window.test.mjs` の同名試験で全件成功。100%/100% と 100%/200% の代表論理寸法を使い、五状態における押下直後の移動と表示安定後の配置、入力、最小化、パネル、一覧用属性を照合した。倍率そのものではなく、同じ前提・遷移で同じ論理矩形が渡る条件を同値とした。端数倍率の丸めや実画面の画素はこの同値性に含めない。
+
+### Gherkin の展開条件
+
+42件の単独シナリオは上表の同番号のV行に対応する。残りの67件は次の18定義から展開され、複数の条件を一つの連続試験で観測する箇所もある。試験件数から展開例数を推定していない。
+
+| V | 例数 | 条件から証拠への対応 |
+|---|---:|---|
+| V002 | 2 | 未指定・相対を `launches using the selected config` の別パラメーターで実行 |
+| V003 | 3 | shortcut、command、app-id を一つずつ削除し `warns and does not start or rewrite settings` で判定 |
+| V007–009 | 3ずつ | 旧のみ・不正・競合を `warns and does not start or rewrite settings` と `rejected_settings` で個別に観測 |
+| V010 | 2 | 空白なし・空白と `$HOME` を含む場合を `executes the dedicated app directly` で比較 |
+| V011 | 3 | 単画面は `uses the only screen`、複数画面は B 行、別WSは `keeps one … dedicated window` |
+| V012 | 3 | 普通窓0、1、2から順に開き、`preserves ordinary windows` で3までを観測 |
+| V013 | 4 | 普通のfootのみ・別アプリのみ・共存の起動と、専用・普通共存での最小化を `preserves ordinary windows` で観測 |
+| V020 | 3 | 遮蔽なし・一部・完全を `raises the same blurred window` で観測 |
+| V028 | 6 | Idle と Minimized のそれぞれで、単画面・複数画面の主・副。`uses the only screen`、`launch and key restore on monitor` |
+| V032 | 3 | Focused、Blurred、Minimized で `keeps one … dedicated window` のWS往復。実窓は `dedicated_foot` で連続観測 |
+| V040 | 5 | 主画面初期入力、他窓から再取得、Shellから再取得、入力を保ったまま縮小、縮小後の再取得。`suppresses the panel on primary input`、`restores panel input during a Shell grab` |
+| V043 | 9 | Overview・両Switcher・Shellメニュー・他窓・副画面への移動・最小化を `returns the panel to standard presentation`、副画面の初期入力と再取得を `leaves the panel standard on the secondary screen`。同じ stage grab 条件はダブルで共有し、Shell 操作の違いは仮想で観測 |
+| V051 | 7 | 手動移動・サイズ変更・上下・最大化からの下・左右を `allows … before the next focus or restore operation` で比較。実キーは `dedicated_foot` |
+| V055 | 2 | 解像度・倍率を `reconfigures the same shown window` の別条件で試験 |
+| V056 | 3 | Starting・Focused・Blurred で表示先だけ切断。`uses the primary after loss` の `target` 条件 |
+| V058 | 3 | Starting・Focused・Blurred で全出力切断。`uses the primary after loss` の `all` 条件 |
+
+### 追加検証の根拠
+
+- V023: 別クライアントがすぐ終了した場合に窓が残る反例。Mutter が起動側FDを launcher に保持する経路を照合し、起動直後に launcher を明示解放した。成功・同期失敗の解放回数と仮想の共存・単独の通常終了を再確認した。
+- V052/V054: 最大化解除直後に配置すると仮想のフレームが `[0,0,1280,768]`、バッファが `[0,0,1280,800]` になる反例。Wayland の configure/ack 履歴を取得し、解除に伴うサイズの反映と配置要求を分けた。仮想で左右配置・最大化からの復帰を再実行しフレームとバッファが一致した。
+- V032/V035: 既存のWS移動で仮想の全域窓が `y=32` にずれた。変更後はWS 0→1→0で同一ID、WS 1でも原点 `y=0` と全域矩形を維持した。無効化で拡張が付与した全WS表示だけを解除した。
+
+### 実機で後続確認する範囲
+
+未実施であり実機合格には数えない。`specs/5/verification.md:33–47` の手順で、V026/V028 と B01–B11 の物理キー・押下時ポインター、V035/V055 の異倍率・端数倍率での四辺と画素、V038–039 の実透過・端末内容の全要素、V040–045 の物理クリック・一覧表示、V051–060 の物理操作・実出力の切断と再接続を比較する。仮想ではジョブの継続と設定値を確認したが、透過の見た目、履歴、入力途中の文字、端末内アプリの全状態は未確認。
+
+## 旧登録方式の記録
+
+以下は Issue #5 より前の検証履歴。旧設定や旧試験のコマンドは現行の受入試験を表さず、成功証拠として再利用しない。
+
+### 旧版の実行と証拠
 
 対象は Debian 13、GNOME Shell 48.7-0+deb13u2、Mutter 48.7-0+deb13u1、foot 1.21.0-2。実結合は非root、隔離D-Bus、一時HOME、ソフトウェア描画の単一1280×800仮想Wayland画面（S）を使用。Nodeの単体・ダブルは実クライアントの描画や実入力の証拠にしない。
 

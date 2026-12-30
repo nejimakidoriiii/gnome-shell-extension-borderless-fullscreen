@@ -5,8 +5,14 @@ export function hasPlacement(window, monitor) {
         frame.width === monitor.width && frame.height === monitor.height;
 }
 
-export function requestPlacement(window, monitor, maximizeBoth) {
-    if (window.get_maximized() === maximizeBoth)
-        window.unmaximize(maximizeBoth);
+export function restoreNormalState(window) {
+    if (window.is_fullscreen())
+        window.unmake_fullscreen();
+    const maximized = window.get_maximized();
+    if (maximized)
+        window.unmaximize(maximized);
+}
+
+export function requestPlacement(window, monitor) {
     window.move_resize_frame(true, monitor.x, monitor.y, monitor.width, monitor.height);
 }
