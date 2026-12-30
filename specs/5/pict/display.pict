@@ -1,0 +1,4 @@
+Phase: Idle, Starting, Focused, Blurred, Minimized
+Target: Primary, Secondary
+Pointer: Same, Other
+Scale: Equal, Mixed
