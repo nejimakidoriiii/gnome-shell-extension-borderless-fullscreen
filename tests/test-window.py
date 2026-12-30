@@ -1,9 +1,14 @@
 #!/usr/bin/python3
+import argparse
 import array
 import os
+from pathlib import Path
+import select
+import signal
 import socket
 import struct
 import sys
+import time
 
 
 def words(*values):
@@ -16,8 +21,10 @@ def string(value):
 
 
 class Client:
-    def __init__(self, channel):
+    def __init__(self, channel, first_draw_gate, app_id_gate):
         self.channel = channel
+        self.first_draw_gate = first_draw_gate
+        self.app_id_gate = app_id_gate
         self.registry = {}
         self.buffer_id = 10
         self.size = (640, 480)
@@ -71,7 +78,7 @@ class Client:
         else:
             self.send(7, 6)
 
-    def run(self, app_id):
+    def run(self, app_id, request_log):
         self.send(1, 1, words(2))
         self.send(1, 0, words(3))
         while True:
@@ -88,10 +95,43 @@ class Client:
         self.send(6, 2, words(8, 7))
         self.send(8, 1, words(9))
         self.send(9, 2, string("Dedicated test application"))
+        if self.app_id_gate is not None:
+            self.wait_for_release(self.app_id_gate)
         self.send(9, 3, string(app_id))
-        self.send(7, 6)
+        with open(request_log, "x", encoding="utf-8") if request_log is not None else open(os.devnull, "w") as log:
+            if request_log is None:
+                self.run_events(log, None, None)
+                return
+            self.bind("wl_seat", 10)
+            self.send(10, 1, words(11))
+            self.buffer_id = 12
+            reader, writer = os.pipe2(os.O_NONBLOCK | os.O_CLOEXEC)
+            previous_fd = signal.set_wakeup_fd(writer)
+            previous_handler = signal.signal(signal.SIGUSR1, lambda *_: None)
+            try:
+                with open(request_log + ".keys", "x", encoding="utf-8") as keys:
+                    self.run_events(log, reader, keys)
+            finally:
+                signal.signal(signal.SIGUSR1, previous_handler)
+                signal.set_wakeup_fd(previous_fd)
+                os.close(writer)
+                os.close(reader)
 
+    def run_events(self, log, reader, keys):
+        self.send(7, 6)
+        sources = [self.channel] if reader is None else [self.channel, reader]
+        pending_sync = False
         while True:
+            ready, _, _ = select.select(sources, [], [])
+            if reader in ready:
+                for _ in os.read(reader, 4096):
+                    if pending_sync:
+                        raise RuntimeError("Repeated minimize request before compositor acknowledgment")
+                    self.send(9, 13)
+                    self.send(1, 0, words(3))
+                    pending_sync = True
+            if self.channel not in ready:
+                continue
             object_id, opcode, payload = self.receive()
             if object_id == 6 and opcode == 0:
                 self.send(6, 3, payload)
@@ -103,11 +143,36 @@ class Client:
                 return
             elif object_id == 8 and opcode == 0:
                 self.send(8, 4, payload)
+                if self.attached_size is None and self.first_draw_gate is not None:
+                    self.wait_for_release(self.first_draw_gate)
                 self.draw()
             elif object_id == 1 and opcode == 0:
                 raise RuntimeError(f"Wayland protocol error: {payload!r}")
+            elif object_id == 1 and opcode == 1 and pending_sync and payload == words(3):
+                print("minimize acknowledged", file=log, flush=True)
+                pending_sync = False
+            elif object_id == 11 and opcode == 3:
+                _, _, key, state = struct.unpack("=IIII", payload)
+                print(key, state, file=keys, flush=True)
+
+    def wait_for_release(self, gate):
+        gate.with_suffix(".ready").write_text(str(time.monotonic_ns() // 1000))
+        deadline = time.monotonic() + 12
+        while not gate.exists():
+            if time.monotonic() >= deadline:
+                raise TimeoutError(f"Startup gate was not released: {gate.name}")
+            time.sleep(0.01)
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("app_id")
+    parser.add_argument("request_log", nargs="?")
+    parser.add_argument("--first-draw-gate", type=Path)
+    parser.add_argument("--app-id-gate", type=Path)
+    argv = sys.argv[1:]
+    if argv:
+        argv[0] = argv[0].removeprefix("--app-id=")
+    args = parser.parse_args(argv)
     with socket.socket(fileno=int(os.environ["WAYLAND_SOCKET"])) as connection:
-        Client(connection).run(sys.argv[1].removeprefix("--app-id="))
+        Client(connection, args.first_draw_gate, args.app_id_gate).run(args.app_id, args.request_log)

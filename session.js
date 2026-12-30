@@ -5,10 +5,14 @@ import {matchesDedicatedWindow} from './selection.js';
 
 export class DedicatedSession {
     #launch = null;
+    #minimizing = false;
+    #excluded = false;
 
     get occupied() { return this.#launch !== null; }
     get window() { return this.#launch?.window ?? null; }
     get target() { return this.#launch?.target ?? null; }
+    get presented() { return this.#launch?.presented === true; }
+    get excludedWindow() { return this.#excluded ? this.window : null; }
 
     setTarget(target) {
         if (this.#launch)
@@ -18,7 +22,7 @@ export class DedicatedSession {
     start({command, appId}, target) {
         if (this.occupied)
             return;
-        const launch = {appId, target, window: null, ended: false, appeared: false, client: null};
+        const launch = {appId, target, window: null, ended: false, appeared: false, presented: false, client: null};
         this.#launch = launch;
         let child;
         let launcher;
@@ -51,6 +55,10 @@ export class DedicatedSession {
         }
     }
 
+    markPresented() {
+        this.#launch.presented = true;
+    }
+
     claim(window) {
         const launch = this.#launch;
         if (!launch || launch.ended || !launch.client || launch.appeared ||
@@ -69,12 +77,18 @@ export class DedicatedSession {
         const id = window.connect('unmanaged', () => {
             window.disconnect(id);
             launch.window = null;
+            this.#excluded = false;
             this.#releaseEnded(launch);
         });
         return true;
     }
 
-    setListed(window, listed) {
+    setExcluded(window, excluded) {
+        this.#excluded = excluded;
+        this.#setListed(window, !excluded);
+    }
+
+    #setListed(window, listed) {
         const launch = this.#launch;
         if (!launch || launch.ended || launch.window !== window)
             return;
@@ -83,6 +97,20 @@ export class DedicatedSession {
             client.show_in_window_list(window);
         else
             client.hide_from_window_list(window);
+    }
+
+    minimize(window) {
+        if (this.#minimizing)
+            return;
+        this.#minimizing = true;
+        try {
+            this.#setListed(window, true);
+            window.minimize();
+        } finally {
+            this.#minimizing = false;
+            if (this.#excluded)
+                this.#setListed(window, false);
+        }
     }
 
     #releaseEnded(launch) {
