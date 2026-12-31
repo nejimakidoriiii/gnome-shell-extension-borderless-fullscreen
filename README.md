@@ -1,68 +1,160 @@
+> [!IMPORTANT]
+> このプロジェクトのコードは [TAKT](https://github.com/nrslib/takt) を使用して 100% 生成 AI が書いています。
+> 
+> <p align="center">
+>   <img src="https://raw.githubusercontent.com/nejimakidoriiii/gnome-shell-extension-borderless-fullscreen/refs/heads/asset/powered-by.svg" alt="powered by" height="60"><br>
+>   <a href="https://github.com/nrslib/takt"><img src="https://raw.githubusercontent.com/nejimakidoriiii/gnome-shell-extension-borderless-fullscreen/refs/heads/asset/takt-logo.svg" alt="TAKT" height="80"></a>
+> </p>
+
 # Borderless Fullscreen
 
-Debian 13 の GNOME Shell 48・Mutter 48.7・Wayland 向けの拡張です。ショートカットで専用窓を一つ起動し、別の画面やワークスペースでも同じ窓で作業を続けられます。普通に起動した窓には干渉しません。
+https://github.com/user-attachments/assets/58321375-09e9-4026-9f29-4137b9172619
 
-## 導入と登録
+Borderless Fullscreen は、**背景の透過を保ったまま端末を画面いっぱいに表示できる** GNOME Shell 拡張機能です。Quake スタイルで、ショートカットキーを押すと端末が開き、もう一度押すと隠れます。
 
-以下はリポジトリのルートから、拡張を導入するユーザーで実行します。
+GNOME の Wayland セッションでは、端末アプリで背景を半透明に設定していても、フルスクリーンモードに切り替えると背後のウィンドウが見えなくなります。
+
+そこで、この拡張機能はフルスクリーンモードを使わず、トップパネルを非表示にして枠のない通常のウィンドウを画面の端まで広げます。端末アプリで設定した透過度が保たれるので、たとえば背後のブラウザに表示した手順を読みながらコマンドを入力できます。
+
+端末を隠しても、実行中のコマンドはそのまま動き続けます。別のモニターやワークスペースから呼び出しても、同じ端末で作業を続けられます。通常の方法で開いた端末には影響しません。
+
+## 利用できる端末アプリ
+
+次の条件を満たす Wayland 対応の端末アプリを使えます。
+
+- 起動時に専用のアプリ ID（`app-id`）を指定できる。
+- タイトルバーや枠を非表示にでき、ウィンドウのサイズを自由に変更できる。
+- 起動したプロセスが自分でウィンドウを一つ開き、閉じるまで動作し続ける。起動済みのサーバーに新しいウィンドウの作成を依頼する方式は使えません。
+
+背景を透かすには、背景透過に対応した端末アプリを選んでください。不透明な背景でも、ショートカットキーによる表示の切り替えや全画面表示は使えます。
+
+## インストール
+
+対象環境は Debian 13 の GNOME Shell 48、Mutter 48.7、Wayland です。端末で `echo "$XDG_SESSION_TYPE"` を実行し、`wayland` と表示されることを確認してください。
+
+### 1. 拡張機能をインストールする
+
+[GitHub Releases](https://github.com/nejimakidoriiii/gnome-shell-extension-borderless-fullscreen/releases) で、最新リリースの **Assets** から `borderless-fullscreen@nejimakidoriiii.shell-extension.zip` をダウンロードします。`Source code (zip)` はインストール用ではありません。
+
+ZIP ファイルは**展開せずに**、保存先のフォルダーで端末を開き、次のコマンドを実行します。
 
 ```sh
-uuid=borderless-fullscreen@nejimakidoriiii
-dir="${XDG_DATA_HOME:-$HOME/.local/share}/gnome-shell/extensions/$uuid"
-install -d "$dir"
-install -m 644 metadata.json extension.js config.js controller.js selection.js placement.js panel.js session.js monitors.js window-lists.js "$dir/"
+gnome-extensions install borderless-fullscreen@nejimakidoriiii.shell-extension.zip
 ```
 
-`XDG_CONFIG_HOME` が絶対パスならその配下、それ以外（未設定・空・相対パス）は `$HOME/.config` 配下に `gnome-shell-extension-borderless-fullscreen/config.json` を手動で作成します。設定先は GNOME Shell セッションの環境で決まります。新規作成時の例です。
+### 2. ショートカットキーと起動するアプリを設定する
+
+`config.json` に呼び出し用のキー、端末の起動コマンド、専用のアプリ ID を指定します。起動コマンドで指定する ID と `app-id` の値を一致させてください。
 
 ```sh
 case "${XDG_CONFIG_HOME-}" in
-    /*) config_home=$XDG_CONFIG_HOME ;;
-    *) config_home="$HOME/.config" ;;
+	/*) config_home=$XDG_CONFIG_HOME ;;
+	*) config_home="$HOME/.config" ;;
 esac
 config_dir="$config_home/gnome-shell-extension-borderless-fullscreen"
 mkdir -p "$config_dir"
-(set -C; printf '%s\n' '{"shortcut":"F1","command":["foot","--app-id=dedicated-foot"],"app-id":"dedicated-foot"}' > "$config_dir/config.json")
+printf '%s\n' "$config_dir/config.json"
 ```
 
-`shortcut`、`command`、`app-id` は必須です。`command` は実行ファイルと引数を要素ごとに分けた配列です。シェル展開を行わず、空白を含む引数もそのまま渡します。アプリに実際に指定する ID を `app-id` にも記載してください。foot は `--app-id=ID`、`--app-id ID`、`-a ID`、`-aID` を使用できます。別のアプリでも専用IDを指定し、同じ Wayland 接続で装飾なし・サイズ変更可能な通常窓を一つ開き、そのプロセスが終了まで存続する必要があります。既存サーバーに起動を委ねるモードは使用しないでください。
+表示されたパスにテキストエディターで `config.json` を作成します。すでにファイルがある場合は、そのファイルを編集してください。
 
-foot の設定上書きでも専用IDを指定できます。たとえば `"command":["foot","-o","app-id=dedicated-foot"]` または `"command":["foot","--override=main.app-id=dedicated-foot"]` です。直接指定と設定上書きを併用した場合は、引数順で最後に適用されるIDが設定の `app-id` と一致する場合だけ起動します。
+#### 設定例：foot で背景を透かす場合
 
-旧 `app-ids` 方式は廃止しました。旧設定だけ、不正な設定、キー競合では警告を記録し、新規起動や設定上書きを行いません。`journalctl --user -b` で `Borderless Fullscreen:` の警告を確認できます。
+以下は **F1** で foot を呼び出す例です。別の端末アプリを使う場合は、`command` と `app-id` をそのアプリに合わせて変更してください。
 
-GNOME の Wayland セッションからログアウトして入り直し、`gnome-extensions enable "$uuid"` で有効化します。設定を編集したら拡張を無効化して再有効化してください。無効化は端末を閉じず、パネルと一覧を標準に戻します。再有効化では同じ窓を引き継ぎ、新キーは直ちに、新コマンドとIDは次回の新規起動から使います。
+```json
+{
+  "shortcut": "F1",
+  "command": [
+    "foot", "--app-id=quake-terminal",
+    "-o", "colors.alpha=0.85",
+    "-o", "main.resize-by-cells=no",
+    "-o", "csd.preferred=none"
+  ],
+  "app-id": "quake-terminal"
+}
+```
 
-## 操作
+`colors.alpha=0.85` は背景の不透明度を 85% にする指定です。値を小さくすると背後のウィンドウが見えやすくなります。普段の透過設定を使う場合は、`"-o", "colors.alpha=0.85",` の行を削除してください。これらの起動オプションは専用の端末だけに適用され、`foot.ini` は変更しません。
 
-- 未起動時は押下時のポインターの画面で起動します。起動中の再押下は無視し、窓が出なければ警告します。待ち時間だけを理由に再起動しません。
-- 専用窓が入力先なら最小化し、別の入力先なら現在の窓の画面で前面に戻します。最小化中に押すと、押下時のポインターの画面で同じ窓を復元します。キー以外で復元した場合は GNOME の表示先を使います。
-- 主画面で専用窓が実際に入力を受ける間だけトップパネルの描画・入力を抑止します。作業領域は変更しません。有効中は、アプリIDと起動接続の所有権で専用窓を判別できた時点から、開いているものも含め Dash の実行中表示、Overview のプレビューとワークスペース縮小表示、両 Switcher の表示・選択から除外します。起動時の判別前だけ表示・選択される場合があります。再有効化で引き継ぐ判別済みの窓には猶予を設けません。お気に入りの登録は変えません。
-- 専用窓が実際に入力を受ける間は、キーボードによる最大化・解除・切替・左右配置を、割り当てを変更した場合も無効にします。別機能に割り当てた Super＋矢印は対象外です。無効化すると一覧と操作キーは標準動作に戻ります。
-- 手動の移動・サイズ変更を妨げません。前面化・復元時に通常窓で画面全域に戻します。表示先が切断された場合は現在の主画面へ移り、画面がなくなれば再接続を待ちます。画面構成が変わっても最小化中の窓は勝手に復元しません。
+### 3. 拡張機能を有効にする
 
-## foot の設定と検証状況
+作業中のファイルを保存してから、GNOME からログアウトし、Wayland セッションにログインし直します。端末を開いて次のコマンドを実行します。
 
-拡張は foot の設定を読み書きしません。既存の背景透過設定（foot 1.21 の `[colors]` の `alpha`）を変更しません。通常窓で全域を使うには、利用者が `$XDG_CONFIG_HOME/foot/foot.ini`（未設定時は `~/.config/foot/foot.ini`）の既存セクションに以下を設定してください。書き換える前に `foot -o main.resize-by-cells=no -o csd.preferred=none` でも比較できます。
+```sh
+gnome-extensions enable borderless-fullscreen@nejimakidoriiii
+```
 
-- `[main]` の `resize-by-cells=no`：配置寸法をセルサイズの倍数に制限しません。
-- `[csd]` の `preferred=none`：foot の装飾を抑えます。タイトルバー・四辺の空白の確認は V035 を参照してください。
+設定したキーを押して端末が開くことを確認します。以下では **F1** を例に説明します。**F1** を割り当てると、拡張機能が有効な間はほかのアプリで **F1** を押してもヘルプは開きません。
 
-上端に余白がある場合は `[main]` の `pad` も一項目だけ変え、端末自身の余白と配置のずれを切り分けてください。実機での必要性と、端数倍率・異倍率の複数画面での結果は未確認です。
+## 使い方
 
-## 検証
+| F1 を押すときの状態 | 結果 |
+|---|---|
+| 専用の端末をまだ開いていない、または閉じた後 | マウスポインターがあるモニターに新しい端末が開きます。 |
+| 専用の端末に入力している | 端末が最小化されます。実行中のコマンドは止まりません。 |
+| 専用の端末を最小化している | マウスポインターがあるモニターに同じ端末が戻ります。 |
+| 専用の端末を最小化せず、別のウィンドウで作業している | 作業中のウィンドウがあるモニターに専用の端末が移り、最前面に表示されます。 |
 
-| コマンド | 前提 | 対象 |
-|---|---|---|
-| `make check` | Node 24、TypeScript、Python 3、Bash、ShellCheck | 静的・構文・型 |
-| `make test-unit` | Node 24、Python 3、Linux PTY | JSON設定・専用窓制御（B01〜B11を含む）とPTY観測器 |
-| `make test-integration` | Debian 13・GNOME Shell 48・Mutter 48.7・foot、非root。隔離セッションのみ | 仮想 Wayland での専用窓と普通窓の観測 |
-| `make test` | 上記すべて | 全必須テスト。失敗・未実行を成功扱いしない |
-| `make docker-build` | Docker、ベースイメージとDebianパッケージの取得が可能 | このリポジトリのDockerfileから専用イメージを再構築 |
-| `make docker-test` | 上記の専用イメージ | ネットワークとホストの画面・設定を共有せず、非rootで同じ `make test` |
+別のモニターに端末を移すには、**F1** で最小化し、移動先にマウスポインターを置いて、もう一度 **F1** を押します。手動で移動したりサイズを変えたりしても、次に呼び出すと画面いっぱいに戻ります。
 
-リポジトリのルートで `make docker-build`、続いて `make docker-test` を実行します。ローカル実行も同じ `tests/shell-smoke.sh` が一時HOME、プライベートD-Bus、ソフトウェア描画の仮想Waylandを用意します。デバッグ用のShell評価はこの専用セッションだけで使い、通常のデスクトップでは有効にしないでください。
+### 通常のウィンドウとの違い
 
-[今回の必須検証](specs/7/verification.md) と [専用窓の実機手順](specs/5/verification.md) を参照してください。仮想環境での成功は実機受け入れの成功ではありません。
+- 専用の端末は、アクティビティ画面のプレビュー、Dash の実行中アプリ、**Alt+Tab** などの切り替え一覧には表示されません。呼び出すときは **F1** を使います。
+- メインモニターで専用の端末に入力している間だけ、GNOME のトップバーが隠れます。別のウィンドウに切り替えると再び表示されます。
+- 専用の端末に入力している間は、最大化、その解除、左右への分割配置に割り当てたショートカットキーは使えません。
 
-実機で再現するときは、GNOME Shell・foot の版、画面の解像度・倍率・主画面、`org.gnome.mutter` の `experimental-features`、拡張と foot の設定を記録します。[初期仕様の実機手順](specs/1/verification.md) にも既存動作の確認手順があります。入力バイトや端末寸法を比較するときは、試行ごとに別のログを指定して `python3 tests/observe-terminal.py /path/to/events.jsonl` を端末の子プロセスとして起動し、記録された PID に `SIGUSR1` を送って寸法を採取します。マウス入力を確認するときは `--mouse` を指定します。
+## 設定の変更
+
+通常の設定ファイルは `~/.config/gnome-shell-extension-borderless-fullscreen/config.json` です。GNOME のセッションで `XDG_CONFIG_HOME` に絶対パスを設定している場合は、`~/.config` をそのパスに読み替えてください。
+
+次の 3 項目はすべて必須です。
+
+| 項目 | 設定内容 |
+|---|---|
+| `shortcut` | 呼び出しに使うキー。たとえば `"F1"` を `"F12"` に変更できます。 |
+| `command` | 起動するアプリと引数。引数は一つずつ引用符で囲み、カンマで区切ります。`~` や `$HOME` は展開されません。 |
+| `app-id` | 専用ウィンドウを識別する ID。設定例では `quake-terminal` です。 |
+
+保存後、次のコマンドで設定を読み込み直します。
+
+```sh
+gnome-extensions disable borderless-fullscreen@nejimakidoriiii
+gnome-extensions enable borderless-fullscreen@nejimakidoriiii
+```
+
+開いている端末はそのまま残り、新しいショートカットキーをすぐに使えます。`command` と `app-id` の変更は、端末を閉じて次に起動したときに反映されます。
+
+## 困ったときは
+
+### キーを押しても端末が開かない
+
+1. `command` に指定した起動コマンドを通常の端末で実行し、ウィンドウが開くことを確認します。
+2. `config.json` の `app-id` が起動コマンドの ID と一致しているか確認します。旧形式の `app-ids` は使えません。
+3. ほかの機能が同じキーを使用している場合は、`shortcut` を空いているキーに変更します。設定を保存したら、拡張機能を無効にしてから再度有効にします。
+
+起動処理中にキーを繰り返し押しても、別の端末は起動しません。開かない場合は、次のコマンドで拡張機能の警告を確認できます。
+
+```sh
+journalctl --user -b | grep -F 'Borderless Fullscreen:'
+```
+
+### 背景が透けない
+
+端末アプリの設定で背景透過を有効にし、不透明度を 100% 未満にしてください。`command` で透過度を変更した場合は、拡張機能の設定を読み込み直した後、専用の端末を閉じてから呼び出してください。最小化しただけでは変更は反映されません。
+
+### タイトルバーや画面の端に余白が残る
+
+端末アプリの設定でタイトルバーと枠を非表示にします。画面の端に隙間が残る場合は、ウィンドウのサイズを文字単位で調整する設定を無効にしてください。文字とウィンドウの端の間隔は、端末アプリの余白設定で調整します。
+
+小数の表示倍率を使う場合やモニターごとに倍率が異なる場合の表示は、実機では未確認です。
+
+## 使用をやめるには
+
+次のコマンドで拡張機能を無効にします。
+
+```sh
+gnome-extensions disable borderless-fullscreen@nejimakidoriiii
+```
+
+開いている端末は閉じません。トップバー、ウィンドウの一覧、ショートカットキーは GNOME の通常の動作に戻ります。
