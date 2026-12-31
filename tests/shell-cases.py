@@ -128,6 +128,18 @@ def assert_lists(session, ordinary, dedicated, listed):
     return poll("three Shell window lists", lambda: session.shell("lists()"), matches)
 
 
+def resumed_list_trace(frames, uuid):
+    inactive = False
+    for index, entry in enumerate(frames):
+        if entry.get("event") != "extension-state-changed" or entry["uuid"] != uuid:
+            continue
+        if not entry["active"]:
+            inactive = True
+        elif inactive:
+            return frames[index:]
+    raise AssertionError((uuid, "Missing reactivation event", frames))
+
+
 def compare_open_lists(session, ordinary, dedicated, minimized):
     for binding in ["switch-applications", "switch-windows"]:
         session.shell("startListTrace()")
@@ -146,7 +158,17 @@ def compare_open_lists(session, ordinary, dedicated, minimized):
         finally:
             frames = session.shell("stopListTrace()")
             session.shell("closeSwitcher()")
-        require(any(any(popup["drawn"] for popup in f.get("switchers", [])) for f in frames), frames)
+        after = resumed_list_trace(frames, session.uuid)
+        kind = "application" if binding == "switch-applications" else "window"
+        painted = [entry for entry in after if "previews" in entry]
+        require(painted and any(popup["kind"] == kind and popup["drawn"]
+                                for entry in painted for popup in entry["switchers"]), painted)
+        for entry in after:
+            for popup in entry.get("switchers", []):
+                require(all(dedicated not in group for group in popup["candidates"]), entry)
+            if entry.get("event") in {"switcher", "switcher-selection"}:
+                require(entry.get("window") != dedicated and
+                        all(dedicated not in group for group in entry.get("candidates", [])), entry)
         log("L2 existing switcher", binding=binding, minimized=minimized, dedicated=dedicated,
             before=before, disabled=disabled, resumed=resumed, frames=frames)
 
@@ -161,15 +183,15 @@ def compare_open_lists(session, ordinary, dedicated, minimized):
                         lambda frame: ordinary in frame["previews"] and ordinary in frame["thumbnails"] and
                         dedicated in frame["previews"] and (dedicated in frame["thumbnails"]) != minimized)
         session.extension(True)
-        mark = session.shell('listMark("resumed")')
         resumed = poll("existing Overview excluded the same window", lambda: session.shell("overviewContent()"),
                        lambda frame: ordinary in frame["previews"] and ordinary in frame["thumbnails"] and
                        dedicated not in frame["previews"] and dedicated not in frame["thumbnails"])
     finally:
         frames = session.shell("stopListTrace()")
         session.shell("overview(false)")
-    require(all(dedicated not in frame["previews"] and dedicated not in frame["thumbnails"]
-                for frame in frames if "previews" in frame and frame["time_us"] >= mark), frames)
+    painted = [frame for frame in resumed_list_trace(frames, session.uuid) if "previews" in frame]
+    require(painted and any(ordinary in frame["previews"] and ordinary in frame["thumbnails"] for frame in painted) and
+            all(dedicated not in frame["previews"] and dedicated not in frame["thumbnails"] for frame in painted), painted)
     log("L2 existing Overview", minimized=minimized, before=before, disabled=disabled, resumed=resumed, frames=frames)
 
 
@@ -202,12 +224,10 @@ def compare_existing_dash(session, desktop, wanted, pinned, minimized):
             poll("Overview hidden after the Dash comparison", lambda: not session.shell("overviewVisible()"))
     finally:
         session.evaluate(f"global.force_animations = {json.dumps(force_animations)}")
-    states = [entry for entry in frames if entry.get("event") == "extension-state-changed" and
-              entry["uuid"] == session.uuid]
-    require([entry["active"] for entry in states][-2:] == [False, True], states)
-    active = states[-1]["time_us"]
+    after = resumed_list_trace(frames, session.uuid)
+    active = after[0]["time_us"]
     painted = [(frame["time_us"], [item for item in frame["dash"] if item["app"] == desktop])
-               for frame in frames if "dash" in frame and frame["time_us"] >= active]
+               for frame in after if "dash" in frame]
     mismatches = [(time, items) for time, items in painted if items != hidden_icons]
     legacy_passed = not any(item["running"] for _, items in painted for item in items)
     log("L2 existing Dash", dedicated=wanted, minimized=minimized, pinned=pinned,
@@ -388,6 +408,19 @@ def check_transition_candidates(observed, wanted):
                 (wanted, phase, candidates))
 
 
+def identification_boundary(frames, wanted, app_id):
+    observations = [entry for entry in frames if entry.get("event") == "launch-window" and
+                    entry["window"] == wanted]
+    require(observations and observations[0]["signal"] == "window-created" and
+            observations[0]["owned"], (wanted, observations))
+    identified = next((entry for entry in observations if entry["owned"] and entry["app"] == app_id), None)
+    require(identified is not None, (wanted, observations))
+    after = frames[frames.index(identified):]
+    require(any(entry.get("window") == wanted and entry.get("event") == identified["signal"] and
+                entry.get("generated") is not None for entry in after), (identified, after))
+    return identified, after
+
+
 def observe_list_operation(session, area, ordinary, during, *, starting=False, cancel=False, across_identification=False):
     begin = session.shell(f'listMark("{area}:open")')
     if area.startswith("switch-"):
@@ -399,12 +432,17 @@ def observe_list_operation(session, area, ordinary, during, *, starting=False, c
                 poll(f"{area} drawn", lambda: session.shell("switcherDrawn()"))
             else:
                 require(ordinary is None and initial == [], (area, initial))
+                session.shell("closeSwitcher()")
             if ordinary is not None:
                 require(opened and any(ordinary in group for group in initial), (area, initial))
             during()
-            if opened and across_identification and ordinary is None:
+            if across_identification and ordinary is None:
                 require(not session.shell("hasOpenSwitcher()"), (area, initial))
-                result = {"initial": {"candidates": initial}, "ended": True, "selected": None}
+                require(not session.shell(f"openSwitcher({binding})"), area)
+                after = session.shell("switcherCandidates()")
+                require(after == [], (area, after))
+                result = {"initial": {"candidates": initial}, "ended": opened, "after": {"candidates": after},
+                          "selected": None}
             elif opened and cancel:
                 session.key(ESCAPE)
                 poll("Switcher released input after Escape", session.snapshot, lambda state: state["input"] is not None)
@@ -447,16 +485,16 @@ def observe_list_operation(session, area, ordinary, during, *, starting=False, c
                 session.shell("overview(false)")
             poll("Overview hidden", lambda: not session.shell("overviewVisible()"))
         if ordinary is not None and area != "thumbnail" and not cancel:
-            result["selected"] = session.snapshot()["input"]
+            focus = session.snapshot()["input"]
+            result["focus_after_close"] = focus
             if not starting:
-                require(result["selected"] == ordinary, result)
+                require(focus == ordinary, result)
     end = session.shell(f'listMark("{area}:close")')
     return {"begin": begin, "end": end, **result}
 
 
-def verify_list_operation(frames, area, observed, wanted, ordinary, desktop, pinned, *, begin=None):
-    begin = observed["begin"] if begin is None else begin
-    steps = [entry for entry in frames if begin <= entry["time_us"] <= observed["end"]]
+def verify_list_operation(frames, area, observed, wanted, ordinary, desktop, pinned):
+    steps = [entry for entry in frames if observed["begin"] <= entry["time_us"] <= observed["end"]]
     drawn = [entry for entry in steps if "previews" in entry]
     require(drawn, (area, observed, steps))
     for entry in steps:
@@ -503,15 +541,18 @@ def check_input_round_trip(frames, area, observed, wanted, ordinary, desktop, pi
 
 
 def select_unconfirmed_window(session, area, wanted):
-    start = session.shell(f'listMark("{area}:before ID selection")')
+    result = {"begin": session.shell(f'listMark("{area}:before ID selection")'), "attempted": False}
     if area.startswith("switch-"):
-        require(session.shell(f"openSwitcher({json.dumps(area)})"), area)
+        opened = session.shell(f"openSwitcher({json.dumps(area)})")
         try:
-            poll("unconfirmed window switcher drawn", lambda: session.shell("switcherDrawn()"))
-            require(session.shell("switcherCandidates()") == [[wanted]], wanted)
-            session.key(RETURN)
-            session.shell("paintFrame()")
-            selected = session.snapshot()["focus"]
+            if opened:
+                poll("pre-ID switcher drawn", lambda: session.shell("switcherDrawn()"))
+                candidates = session.shell("switcherCandidates()")
+                result["candidates"] = candidates
+                if any(wanted in group for group in candidates):
+                    session.key(RETURN)
+                    session.shell("paintFrame()")
+                    result["attempted"] = True
         finally:
             session.shell("closeSwitcher()")
     else:
@@ -519,32 +560,28 @@ def select_unconfirmed_window(session, area, wanted):
         try:
             poll("Overview shown before ID", lambda: session.shell("overviewReady()"))
             frame = session.shell("overviewContent()")
-            if area == "thumbnail":
-                require(wanted in frame["thumbnails"], frame)
+            result["overview"] = frame
+            if area == "thumbnail" and wanted in frame["thumbnails"]:
                 session.shell("workspace(1)")
                 poll("workspace selected before thumbnail click", session.snapshot,
                      lambda state: state["workspace"] == 1)
-                thumbnail = session.shell("selectWorkspaceThumbnail(0)")
-                require(wanted in thumbnail["windows"], thumbnail)
+                result["thumbnail"] = session.shell("selectWorkspaceThumbnail(0)")
                 poll("thumbnail returned to the startup workspace", session.snapshot,
                      lambda state: state["workspace"] == 0)
-            else:
+                result["attempted"] = True
+            elif area in {"dash", "preview"}:
                 app = json.dumps(f"window:{wanted}") if area == "dash" else "null"
-                if area == "dash":
-                    require(any(icon["app"] == f"window:{wanted}" for icon in frame["dash"]), frame)
-                else:
-                    require(wanted in frame["previews"], frame)
-                session.shell(f"clickOverviewWindow({app}, {wanted})")
-                poll("Overview closed by the pre-ID click", lambda: not session.shell("overviewVisible()"))
-            selected = session.snapshot()["focus"]
+                target_visible = (any(icon["app"] == f"window:{wanted}" for icon in frame["dash"])
+                                  if area == "dash" else wanted in frame["previews"])
+                if target_visible:
+                    session.shell(f"clickOverviewWindow({app}, {wanted})")
+                    session.shell("paintFrame()")
+                    result["attempted"] = True
         finally:
             session.shell("overview(false)")
             poll("Overview hidden before ID release", lambda: not session.shell("overviewVisible()"))
-    end = session.shell(f'listMark("{area}:before ID selection ended")')
-    result = {"begin": start, "end": end, "focus": selected}
-    if area == "thumbnail":
-        result["thumbnail"] = thumbnail
-    return result
+    return {**result, "focus": session.snapshot()["focus"],
+            "end": session.shell(f'listMark("{area}:before ID selection ended")')}
 
 
 def controlled_launch(session, area, ordinary, pinned, *, across_identification=False, select_before_id=False):
@@ -560,7 +597,7 @@ def controlled_launch(session, area, ordinary, pinned, *, across_identification=
         argv.append(f"--app-id-gate={app_id_gate}")
     session.configure("F2", argv, app_id)
     session.extension(True)
-    session.shell("startListTrace()")
+    session.shell(f"startListTrace({json.dumps(app_id)})")
     try:
         if across_identification:
             log("L1 before dedicated startup", area=area, ordinary=ordinary, pinned=pinned,
@@ -572,7 +609,7 @@ def controlled_launch(session, area, ordinary, pinned, *, across_identification=
         created_before_id = None
         if app_id_gate is not None:
             created_before_id = poll("toplevel created before ID", lambda: session.shell("createdWindow()"))
-            require(created_before_id["app"] is None and created_before_id["listed"], created_before_id)
+            require(created_before_id["app"] is None, created_before_id)
 
         def release_first_draw():
             if app_id_gate is not None:
@@ -580,7 +617,7 @@ def controlled_launch(session, area, ordinary, pinned, *, across_identification=
                 app_id_gate.touch(exist_ok=False)
                 identified = poll("toplevel identified", lambda: session.shell(
                     f"identifiedWindow({created_before_id['window']})"))
-                require(identified["app"] == app_id and not identified["listed"], identified)
+                require(identified["app"] == app_id and identified["owned"], identified)
             poll("first configure reached before first draw", lambda: ready.read_text() if ready.exists() else None)
             session.shell('listMark("release first draw")')
             gate.touch(exist_ok=False)
@@ -589,11 +626,9 @@ def controlled_launch(session, area, ordinary, pinned, *, across_identification=
         if app_id_gate is None:
             poll("first configure reached before opening the list", ready.exists)
         if select_before_id:
-            observed = select_unconfirmed_window(session, area, created_before_id["window"])
-            release_first_draw()
-        else:
-            observed = observe_list_operation(session, area, ordinary, release_first_draw,
-                                              starting=True, across_identification=across_identification)
+            pre_id_selection = select_unconfirmed_window(session, area, created_before_id["window"])
+        observed = observe_list_operation(session, area, ordinary, release_first_draw,
+                                          starting=True, across_identification=across_identification)
         configured = int(ready.read_text())
         if area == "thumbnail":
             session.shell("workspace(0)")
@@ -606,41 +641,36 @@ def controlled_launch(session, area, ordinary, pinned, *, across_identification=
         log("L1 controlled launch trace", area=area, ordinary=ordinary, pinned=pinned, observations=frames)
     try:
         if select_before_id:
-            steps = [entry for entry in frames if observed["begin"] <= entry["time_us"] <= observed["end"]]
+            steps = [entry for entry in frames if pre_id_selection["begin"] <= entry["time_us"] <= pre_id_selection["end"]]
             release_id = next(entry["time_us"] for entry in frames if entry.get("operation") == "release app ID")
-            require(observed["end"] < release_id and wanted["id"] == created_before_id["window"], (observed, wanted))
-            if area.startswith("switch-"):
-                require(any(entry.get("event") == "switcher-selection" and entry["window"] == wanted["id"]
-                            for entry in steps), steps)
-            log("L1 selection before management", area=area, dedicated=wanted["id"], result=observed, observations=steps)
-            return
+            require(pre_id_selection["end"] < release_id and wanted["id"] == created_before_id["window"],
+                    (pre_id_selection, wanted))
+            log("L1 selection before management", area=area, dedicated=wanted["id"],
+                result=pre_id_selection, observations=steps)
         desktop = f"{app_id}.desktop"
         created = [entry for entry in frames if entry.get("event") == "window-created" and entry["window"] == wanted["id"]]
-        identified = [entry for entry in frames if entry.get("event") == "notify::wm-class" and
-                      entry["window"] == wanted["id"] and entry["app"] == app_id]
-        require(len(created) == 1 and len(identified) == 1, (created, identified))
-        steps = verify_list_operation(frames, area, observed, wanted["id"], ordinary, desktop, pinned,
-                                      begin=identified[0]["time_us"] if across_identification else None)
+        identified, after = identification_boundary(frames, wanted["id"], app_id)
+        require(len(created) == 1, (created, identified))
+        steps = verify_list_operation(after, area, observed, wanted["id"], ordinary, desktop, pinned)
         shown = [entry for entry in steps if entry.get("event") == "shown" and entry["window"] == wanted["id"]]
         release = next(entry for entry in steps if entry.get("operation") == "release first draw")
-        require(len(shown) == 1 and identified[0]["time_us"] <= configured <=
+        require(len(shown) == 1 and identified["time_us"] <= configured <=
                 release["time_us"] <= shown[0]["time_us"] <= observed["end"], (configured, frames, observed))
         if across_identification:
             id_release = next(entry["time_us"] for entry in frames if entry.get("operation") == "release app ID")
             before = [entry for entry in frames if observed["begin"] <= entry["time_us"] < id_release]
-            require(start <= created[0]["time_us"] <= observed["begin"] < id_release <= identified[0]["time_us"] and
+            require(start <= created[0]["time_us"] <= observed["begin"] < id_release <= identified["time_us"] and
                     any("previews" in entry for entry in before), (created, identified, observed, before))
-            if area.startswith("switch-"):
+            if area.startswith("switch-") and observed["initial"]["candidates"]:
                 kind = "application" if area == "switch-applications" else "window"
                 require(any(popup["kind"] == kind and popup["drawn"] for entry in before
                             for popup in entry.get("switchers", [])), before)
             log("L1 management boundary", area=area, dedicated=wanted["id"], ordinary=ordinary,
-                created=created[0], identified=identified[0], before=before, after=steps, result=observed)
+                 created=created[0], identified=identified, before=before, after=steps, result=observed)
         else:
-            require(start <= created[0]["time_us"] <= identified[0]["time_us"] <= configured <= observed["begin"],
-                    (created, identified, configured, observed))
-        generated = [entry["generated"] for entry in frames if entry.get("generated") is not None and
-                     entry["time_us"] >= identified[0]["time_us"]]
+            require(start <= identified["time_us"] <= configured <= observed["begin"],
+                     (created, identified, configured, observed))
+        generated = [entry["generated"] for entry in after if entry.get("generated") is not None]
         require(generated and all(wanted["id"] not in group for entry in generated
                                   for kind in ["application", "window"] for group in entry[kind]), generated)
         if area.startswith("switch-") and ordinary is not None:
@@ -655,9 +685,15 @@ def controlled_launch(session, area, ordinary, pinned, *, across_identification=
             commit = next(entry for entry in steps if entry.get("operation") == "click Overview target" or
                           entry.get("event") == "switcher-selection")
             require(commit["time_us"] >= shown[0]["time_us"], (commit, shown))
+            if area.startswith("switch-"):
+                require(commit["window"] == ordinary, (commit, ordinary))
+                selection_end = observed["end"]
+            else:
+                selection_end = next(entry["time_us"] for entry in steps
+                                     if entry.get("event") == "overview-hiding" and entry["time_us"] >= commit["time_us"])
             selection = [entry for entry in steps if entry.get("event") == "focus-window" and
-                         entry["window"] == ordinary and entry["time_us"] >= commit["time_us"]]
-            require(selection, (area, observed, steps))
+                         commit["time_us"] <= entry["time_us"] <= selection_end]
+            require(selection and selection[0]["window"] == ordinary, (area, observed, steps))
         else:
             selection = []
         log("L1 controlled launch", area=area, dedicated=wanted["id"], ordinary=ordinary, pinned=pinned,
@@ -709,7 +745,7 @@ def dedicated_foot(session, ordinary, ordinary_trace):
     before = session.snapshot()
     session.extension(True)
     require(session.window(title) is None, "launched without a key notification")
-    session.shell("startListTrace()")
+    session.shell(f"startListTrace({json.dumps(FOOT_ID)})")
     session.shell('listMark("launch")')
     dash_foot = f"{FOOT_ID}.desktop"
     launch = session.shell(f"overviewOnWindowCreation({F1}, {json.dumps(dash_foot)})")
@@ -815,7 +851,8 @@ def dedicated_foot(session, ordinary, ordinary_trace):
     session.key(F1)
     restored, window = session.focused_full(title)
     require(window["id"] == wanted and launched_child(argv)[0] == process, window)
-    require(session.window(ordinary["title"]) == ordinary, session.snapshot())
+    ordinary_after = session.window(ordinary["title"])
+    require(ordinary_after == ordinary, {"before": ordinary, "after": ordinary_after})
     restored_lists = observe_exclusion("restored")
     frames = session.shell("stopListTrace()")
     require(any("previews" in frame for frame in frames), frames)
@@ -824,20 +861,20 @@ def dedicated_foot(session, ordinary, ordinary_trace):
     require({ordinary["id"], wanted} <= focus_samples, focus_samples)
     for area, observed in input_operations:
         check_input_round_trip(frames, area, observed, wanted, ordinary["id"], dash_foot, False)
-    rejected = [entry for entry in frames
+    identified, after = identification_boundary(frames, wanted, FOOT_ID)
+    rejected = [entry for entry in after
                 if wanted in entry.get("previews", []) or wanted in entry.get("thumbnails", []) or
                 (entry.get("event") in {"preview", "thumbnail"} and wanted in entry["candidates"]) or
                 (entry.get("event") == "switcher" and any(wanted in group for group in entry["candidates"])) or
                 (entry.get("event") == "switcher-selection" and entry["window"] == wanted) or
-                ((entry.get("app") == FOOT_ID or entry.get("event") == "focus-window") and
                  any(wanted in group for groups in [
-                    (entry.get("generated") or {}).get("application", []),
-                    (entry.get("generated") or {}).get("window", [])
-                ] for group in groups)) or
+                     (entry.get("generated") or {}).get("application", []),
+                     (entry.get("generated") or {}).get("window", [])
+                 ] for group in groups) or
                 any(wanted in group for popup in entry.get("switchers", []) for group in popup["candidates"])]
     if rejected:
         listed_failures.append(("L1 transition frames", rejected))
-    log("L1 displayed transitions", dedicated=wanted, frames=frames)
+    log("L1 displayed transitions", dedicated=wanted, identified=identified, frames=frames)
     for target in [{"app": dash_foot}, {"preview": ordinary["id"]}, {"workspace": 1}]:
         for minimizing in [True, False]:
             if minimizing:
@@ -968,7 +1005,7 @@ def changed_command(session, dedicated, foot_process, ordinary, job_trace):
     process, actual = poll("direct Wayland test client child", lambda: launched_child(argv))
     try:
         require(window["app"] == TEST_ID, window)
-        compare_minimize_paths(session, window, process, request_log)
+        compare_minimize_paths(session, window, process, request_log, ordinary["id"])
         check_alternate_shortcut(session, window["id"], request_log.with_suffix(request_log.suffix + ".keys"))
         session.key(F2)
         poll("test window minimized", lambda: session.window(title), lambda w: w and w["minimized"])
@@ -999,7 +1036,7 @@ def check_alternate_shortcut(session, wanted, path):
     log("K3 alternate Wayland client", wire_events=observed, sample=sample)
 
 
-def compare_minimize_paths(session, window, process, request_log):
+def compare_minimize_paths(session, window, process, request_log, ordinary):
     wanted = window["id"]
 
     def read():
@@ -1036,10 +1073,22 @@ def compare_minimize_paths(session, window, process, request_log):
                 log("M1", route=route, enabled=enabled, before=before, after=after, restored=restored)
         session.key(F2)
         poll("dedicated key minimizes before external activation", read, lambda w: w and w["minimized"])
-        session.shell(f"focus({wanted})")
-        _, restored = session.focused_full(window["title"])
-        require(restored["id"] == wanted, restored)
-        log("M1", route="GNOME activation after the dedicated shortcut", restored=restored)
+        session.shell("startListTrace()")
+        try:
+            session.shell(f"focus({wanted})")
+            _, restored = session.focused_full(window["title"])
+            require(restored["id"] == wanted, restored)
+            operations = [(area, observe_input_round_trip(session, area, wanted, ordinary)) for area in LIST_AREAS]
+        finally:
+            frames = session.shell("stopListTrace()")
+        generated = [entry["generated"] for entry in frames if entry.get("generated") is not None]
+        require(any(entry.get("event") == "notify::minimized" and entry["window"] == wanted and
+                    not entry["minimized"] and entry.get("generated") is not None for entry in frames), frames)
+        require(all(wanted not in group for entries in generated
+                    for kind in ["application", "window"] for group in entries[kind]), generated)
+        for area, observed in operations:
+            check_input_round_trip(frames, area, observed, wanted, ordinary, f"{window['app']}.desktop", False)
+        log("M1", route="GNOME activation after the dedicated shortcut", restored=restored, observations=frames)
     finally:
         command("gsettings", "reset", WM_KEYS, "minimize")
 
@@ -1134,7 +1183,7 @@ def dedicated_only(session, pinned):
     favorites = command("gsettings", "get", shell_settings, "favorite-apps")
     session.configure("F2", argv, TEST_ID)
     session.extension(True)
-    session.shell("startListTrace()")
+    session.shell(f"startListTrace({json.dumps(TEST_ID)})")
     session.shell('listMark("dedicated-only launch")')
     try:
         launch = session.shell(f"overviewOnWindowCreation({F2})")
@@ -1183,18 +1232,20 @@ def dedicated_only(session, pinned):
         expected_icon = [{"app": desktop, "running": False}] if pinned else []
         icons = [icon for icon in frames["settled"]["dash"] if icon["app"] == desktop]
         failures = [("dedicated alone", lists) for lists in [visible, restored_lists] if any(lists.values())]
-        drawn_frames = [frame for frame in transition_trace if "previews" in frame]
+        identified, after = identification_boundary(transition_trace, wanted["id"], TEST_ID)
+        drawn_frames = [frame for frame in after if "previews" in frame]
         require(drawn_frames and minimizing["frames"] and restoring["frames"], transition_trace)
         if icons != expected_icon or any(icon["app"] == desktop and (icon["running"] or not pinned)
+                                         or icon["app"] == f"window:{wanted['id']}"
                                          for frame in drawn_frames for icon in frame["dash"]):
             failures.append(("dedicated-only Dash icon", pinned, icons))
         if any(wanted["id"] in frame["previews"] or wanted["id"] in frame["thumbnails"] for frame in drawn_frames):
             failures.append(("dedicated-only Overview leak", pinned))
-        for entry in transition_trace:
-            if entry.get("generated") and entry["window"] == wanted["id"] and entry.get("app") == TEST_ID:
+        for entry in after:
+            if entry.get("generated") and entry.get("window") == wanted["id"]:
                 require(entry["generated"]["application"] == entry["generated"]["window"] == [], entry)
         log("L1 dedicated window alone", shown=visible, minimized=hidden, restored=restored,
-            restored_lists=restored_lists, pinned=pinned, favorites=actual_favorites, **frames,
+            restored_lists=restored_lists, pinned=pinned, favorites=actual_favorites, identified=identified, **frames,
             transitions=transition_trace)
         for minimized in [False, True]:
             failures += compare_existing_dash(session, desktop, wanted["id"], pinned, minimized)
@@ -1296,8 +1347,9 @@ def main():
                         sys.executable, str(session.root / "observe-terminal.py"), str(ordinary_trace)]
     ordinary_process = subprocess.Popen(ordinary_command, stdin=subprocess.DEVNULL)
     try:
-        ordinary = poll("ordinary foot", lambda: session.window("Ordinary foot"))
         poll("ordinary PTY", lambda: trace(ordinary_trace))
+        ordinary = poll("ordinary foot with committed geometry", lambda: session.window("Ordinary foot"),
+                        lambda w: w and w["frame"] == w["buffer"] and all(size > 0 for size in w["frame"][2:]))
         dedicated, process, listed, job_trace = dedicated_foot(session, ordinary, ordinary_trace)
         keys = changed_command(session, dedicated, process, ordinary, job_trace)
         foot_id_overrides(session)

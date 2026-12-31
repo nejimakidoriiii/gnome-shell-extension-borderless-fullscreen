@@ -5,9 +5,9 @@ REQ-001:
   alloy: true # 窓と制限対象の集合
   lean: false # 集合の境界を検査し一般証明の指定なし
 REQ-002:
-  text: 五一覧から常時除外
-  gherkin: true # 表示・選択
-  quint: true # 過渡状態を含む不変条件
+  text: 判別可能になった時点から五一覧で除外
+  gherkin: true # 判別前の表示・選択は任意、判別後は既存一覧でも禁止
+  quint: true # 判別と除外の同一遷移、以後の過渡状態
   alloy: false # 時間に依存する出力
   lean: false # 実描画は論理証明だけでは判断できない
 REQ-003:
@@ -31,7 +31,7 @@ REQ-005:
 REQ-006:
   text: 再有効化
   gherkin: true # 引継ぎ結果
-  quint: true # 再適用
+  quint: true # 判別前に戻らず再適用
   alloy: false # 時系列の操作
   lean: false # 引継ぎ例で判定
 REQ-007:

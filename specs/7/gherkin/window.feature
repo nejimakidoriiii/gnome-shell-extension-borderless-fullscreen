@@ -9,7 +9,9 @@ Feature: 専用窓と標準操作
   Scenario Outline: 一覧からの除外
     Given Enabled で Dedicated を起動する準備がある
     When 起動から入力先の往復、最小化、復元までを通して <一覧> を観察する
-    Then Starting、Focused、Blurred、Minimizing、Minimized、Restoring のどの瞬間も Dedicated 由来の表示も選択候補もない
+    Then Starting でアプリIDと所有権がそろう前の表示・選択は許容するが必須ではない
+    And アプリIDと所有権がそろった時点から既に開いている <一覧> も含めて Dedicated 由来の表示・候補・選択先がない
+    And Starting の残り、Focused、Blurred、Minimizing、Minimized、Restoring のどの瞬間にも除外が途切れない
     Examples:
       | 一覧 |
       | Dash の実行中アイコン |
@@ -34,7 +36,8 @@ Feature: 専用窓と標準操作
   Scenario: 引継ぎ
     Given 無効化前の Dedicated が残っている
     When 再び Enabled にする
-    Then 同じ窓が五一覧から除外され Focused では五操作も再び制限される
+    Then 判別済みの同じ窓が再有効化時から既に開いている五一覧も含めて除外される
+    And Focused では五操作も再び制限される
 
   @REQ-007 @REQ-008 @REQ-009
   Scenario Outline: 五操作の遮断
