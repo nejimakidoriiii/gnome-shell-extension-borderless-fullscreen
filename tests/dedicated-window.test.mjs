@@ -157,6 +157,8 @@ test('ignores repeated key notifications until a confirmed window appears', asyn
     assert.deepEqual(commands(shell), [settings.command]);
     assert.deepEqual(unowned.changes, []);
     assert.deepEqual(wrongId.changes, []);
+    assert.equal(unowned.skip_taskbar, false);
+    assert.equal(wrongId.skip_taskbar, false);
     assert.equal(global.display.focus_window, null);
 
     const dedicated = shell.open({appId: settings['app-id'], client});
@@ -167,6 +169,8 @@ test('ignores repeated key notifications until a confirmed window appears', asyn
     assertBar(false);
     assert.deepEqual(unowned.changes, []);
     assert.deepEqual(wrongId.changes, []);
+    assert.equal(unowned.skip_taskbar, false);
+    assert.equal(wrongId.skip_taskbar, false);
 });
 
 test('excludes the owned window when its app ID becomes known before it is shown', async t => {
@@ -174,7 +178,6 @@ test('excludes the owned window when its app ID becomes known before it is shown
     const ordinary = shell.open({appId: settings['app-id']});
     shell.focus(ordinary);
     const dedicated = shell.createBeforeShown({appId: null, client});
-    assert.equal(dedicated.skip_taskbar, false);
     const before = dedicated.get_frame_rect();
 
     dedicated.setAppId(settings['app-id']);

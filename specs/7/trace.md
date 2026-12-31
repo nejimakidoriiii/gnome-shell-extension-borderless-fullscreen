@@ -6,16 +6,16 @@
 
 ## 対応と照合結果
 
-各行の例は要求から先に定めた期待値。Gherkin は各行の前提・操作・結果が展開後も期待値に一致した。複数形式の行では同じ例のうち各モデルが扱う側面を下記の有界検査とも照合した。判定は仕様についてであり製品の合否ではない。
+各行は仕様の対応と期待値。REQ-002・REQ-006 の境界は後続承認 `17179219-fc49-4a05-8f69-7c1086d66fc6` に従う。その他の行の「一致」は下記の旧仕様作成時の照合を指し、製品の合否ではない。
 
 |REQ-ID|Gherkin|Quint|Alloy|Lean|例・期待値と照合結果|
 |---|---|---|---|---|---|
 |REQ-001|[同一IDの共存](gherkin/window.feature)|—|[managedOnly](alloy/scope.als)|—|同じIDでも管理外を巻き込まず、対象漏れなし。一致|
-|REQ-002|[一覧からの除外](gherkin/window.feature)|[step、policy](quint/window.qnt)|—|—|起動から復元まで五一覧で一瞬の表示・選択も不可。一致|
+|REQ-002|[一覧からの除外](gherkin/window.feature)|[step、policy](quint/window.qnt)|—|—|起動時の判別前のみ表示・選択を許容。判別と除外は同時で、既存の五一覧も含め復元まで除外が続く|
 |REQ-003|[同一IDの共存](gherkin/window.feature)|—|—|—|共存時も通常窓を表示・選択可能。一致|
 |REQ-004|[固定登録](gherkin/window.feature)|—|—|—|専用起動で固定解除なし。一致|
 |REQ-005|[標準復帰](gherkin/window.feature)|[step、policy、controls](quint/window.qnt)|—|—|無効化後は除外も五操作抑止も残らない。一致|
-|REQ-006|[引継ぎ](gherkin/window.feature)|[step、policy、controls](quint/window.qnt)|—|—|再開後は同じ窓を除外し入力時に再遮断。一致|
+|REQ-006|[引継ぎ](gherkin/window.feature)|[step、policy、controls](quint/window.qnt)|—|—|再有効化時から判別済みの同じ窓を猶予なく除外し、入力時に再遮断|
 |REQ-007|[五操作の遮断](gherkin/window.feature)|[step、controls](quint/window.qnt)|—|—|標準・変更後とも操作で矩形や最大化・配置が変わらない。一致|
 |REQ-008|[五操作の遮断](gherkin/window.feature)|—|—|—|変更後も押下がアプリに届かない。一致|
 |REQ-009|[五操作の遮断](gherkin/window.feature)|—|—|—|foot の端末入力なし。一致|
@@ -56,7 +56,11 @@
 |REQ-019|D1|
 |REQ-020|D1|
 
-## 仕様の検査
+## 更新後の形式仕様の検査
+
+Gherkin では五一覧の各例に判別前の許容と判別後の禁止を適用する。Quint は判別前に表示あり・なしの両方を許し、判別と除外を同一遷移にする。再有効化では判別済みの状態を維持する。結果と限界は TAKT の作業報告に記録する。実フレーム・選択確定・実入力配送の検証は [必須検証](verification.md) で行い、形式検査で代替しない。
+
+## 旧仕様作成時の検査記録
 
 `VERIFIER_DIR` は `scripts/verify.sh` を含むディレクトリ。ルートで以下を実行。最終版は各行とも終了コード 0。
 
@@ -83,4 +87,4 @@ bash "$VERIFIER_DIR/scripts/verify.sh" pict generate specs/7/pict/keys.pict
 
 旧仕様 `specs/5/requirements.md` の第45項（復元時に除外しない）は本変更の REQ-002 が置き換える。旧仕様の `REQ-051` のうち Super＋矢印で五操作を許容した部分は、本変更の REQ-007〜REQ-009 が置き換える。手動移動・サイズ変更は従来どおり妨げず、別機能の Super＋矢印も REQ-010 に従い維持する。旧試験の掲載期待や五操作を許容する期待は流用しない。
 
-登録前のコンテナ調査は標準四方向・変更後五操作と通常処理復帰の参考である。標準六割り当ては Debian 13 コンテナの `gsettings` 実測に基づく検証条件であり、割り当ての確認は遮断成功の証拠ではない。拡張への組み込みや過渡表示を含む実装試験は未実施。未解決要求なし。
+登録前のコンテナ調査は標準四方向・変更後五操作と通常処理復帰の参考である。標準六割り当ては Debian 13 コンテナの `gsettings` 実測に基づく検証条件であり、割り当ての確認は遮断成功の証拠ではない。旧仕様作成時には拡張への組み込みや過渡表示を含む実装試験は未実施だった。今回の実装試験結果は TAKT の作業報告に記録する。

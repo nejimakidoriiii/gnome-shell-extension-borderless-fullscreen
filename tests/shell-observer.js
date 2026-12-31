@@ -129,6 +129,25 @@
     let geometryTrace = null;
     let listSignals = [];
     let listHooks = [];
+    let launchObservation = null;
+    const recordListEvent = (event, values) => listFrames.push({
+        event, time_us: GLib.get_monotonic_time(), input: inputWindow(), ...values,
+    });
+    const observeListSignal = (owner, signal, handler) => listSignals.push([owner, owner.connect(signal, handler)]);
+    global.display.connect('window-created', (_display, w) => {
+        if (!launchObservation)
+            return;
+        const {appId, clients} = launchObservation;
+        const observe = signal => {
+            const app = w.get_wm_class();
+            const owned = w.get_client_type() === Meta.WindowClientType.WAYLAND &&
+                clients.some(client => client.owns_window(w));
+            recordListEvent('launch-window', {signal, window: id(w), app, owned, identifiable: owned && app === appId});
+        };
+        observe('window-created');
+        for (const signal of ['notify::wm-class', 'shown'])
+            observeListSignal(w, signal, () => observe(signal));
+    });
     function observeMethod(prototype, name, record, before = false) {
         const original = prototype[name];
         const own = Object.hasOwn(prototype, name);
@@ -333,24 +352,33 @@
         hasOpenSwitcher() { return switcher !== null; },
         overviewContent: overviewFrame,
         paintFrame: afterPaint,
-        startListTrace() {
+        startListTrace(appId = null) {
             listFrames = [];
-            const record = (event, values) => listFrames.push({
-                event, time_us: GLib.get_monotonic_time(), input: inputWindow(), ...values,
-            });
-            const connect = (owner, signal, handler) => listSignals.push([owner, owner.connect(signal, handler)]);
+            const record = recordListEvent;
+            const connect = observeListSignal;
+            if (appId !== null) {
+                const clients = [];
+                launchObservation = {appId, clients};
+                observeMethod(Meta.WaylandClient.prototype, 'spawnv', client => clients.push(client));
+            }
+            const existingSwitchers = () => Main.uiGroup.get_children()
+                .filter(popup => popup instanceof AppSwitcherPopup || popup instanceof WindowSwitcherPopup)
+                .map(popup => ({kind: popup instanceof AppSwitcherPopup ? 'application' : 'window',
+                    drawn: painted(popup), candidates: switcherCandidates(popup)}));
+            const sampleCandidates = (event, values) => {
+                record(event, values);
+                Object.assign(listFrames.at(-1), {generated: generateSwitcherCandidates(), switchers: existingSwitchers()});
+            };
             const observeWindow = w => {
                 for (const signal of ['notify::wm-class', 'shown', 'notify::minimized']) {
-                    connect(w, signal, () => record(signal, {
+                    connect(w, signal, () => sampleCandidates(signal, {
                         window: id(w), app: w.get_wm_class(), title: w.get_title(),
                         minimized: w.minimized, listed: !w.skip_taskbar,
-                        generated: generateSwitcherCandidates(),
                     }));
                 }
             };
             connect(global.display, 'window-created', (_display, w) => {
-                record('window-created', {window: id(w), app: w.get_wm_class(), listed: !w.skip_taskbar,
-                    generated: generateSwitcherCandidates()});
+                sampleCandidates('window-created', {window: id(w), app: w.get_wm_class(), listed: !w.skip_taskbar});
                 observeWindow(w);
             });
             connect(global.display, 'notify::focus-window', () => {
@@ -364,8 +392,10 @@
                 connect(global.stage, signal, () => record(signal));
             for (const signal of ['showing', 'shown', 'hiding', 'hidden'])
                 connect(Main.overview, signal, () => record(`overview-${signal}`));
-            connect(Main.extensionManager, 'extension-state-changed', (_manager, extension) =>
-                record('extension-state-changed', {uuid: extension.uuid, active: extension.state === ExtensionState.ACTIVE}));
+            connect(Main.extensionManager, 'extension-state-changed', (_manager, extension) => {
+                const active = extension.state === ExtensionState.ACTIVE;
+                record('extension-state-changed', {uuid: extension.uuid, active, switchers: existingSwitchers()});
+            });
             windows().forEach(observeWindow);
             for (const [prototype, area] of [[Workspace.prototype, 'preview'], [WorkspaceThumbnail.prototype, 'thumbnail']]) {
                 for (const method of ['_addWindowClone', '_doRemoveWindow']) {
@@ -394,11 +424,7 @@
                 }), true);
             }
             frameSignal = global.stage.connect('after-paint', () => {
-                const switchers = Main.uiGroup.get_children()
-                    .filter(popup => popup instanceof AppSwitcherPopup || popup instanceof WindowSwitcherPopup)
-                    .map(popup => ({kind: popup instanceof AppSwitcherPopup ? 'application' : 'window',
-                        drawn: painted(popup), candidates: switcherCandidates(popup)}));
-                listFrames.push({...overviewFrame(), switchers});
+                listFrames.push({...overviewFrame(), switchers: existingSwitchers()});
             });
         },
         listMark(operation) {
@@ -413,7 +439,7 @@
             return listFrames.find(entry => entry.event === 'window-created');
         },
         identifiedWindow(wanted) {
-            return listFrames.find(entry => entry.event === 'notify::wm-class' && entry.window === wanted);
+            return listFrames.find(entry => entry.event === 'launch-window' && entry.window === wanted && entry.identifiable);
         },
         async stopListTrace() {
             await afterPaint();
@@ -425,6 +451,7 @@
             }
             for (const restore of listHooks.splice(0).reverse())
                 restore();
+            launchObservation = null;
             return listFrames;
         },
         async overviewOnWindowCreation(symbol, app = null) {
