@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {setImmediate} from 'node:timers/promises';
-import {configSuffix, createShell, Gio, homeConfigPath, layoutManager, loadExtension, Meta} from './shell-fixture.mjs';
+import {AppSwitcherPopup, configSuffix, createShell, Gio, homeConfigPath, layoutManager, loadExtension, Meta,
+    WindowSwitcherPopup} from './shell-fixture.mjs';
 
 function config(shortcut, appId, ...args) {
     return {shortcut, command: ['foot', `--app-id=${appId}`, ...args], 'app-id': appId};
@@ -156,6 +157,8 @@ test('ignores repeated key notifications until a confirmed window appears', asyn
     assert.deepEqual(commands(shell), [settings.command]);
     assert.deepEqual(unowned.changes, []);
     assert.deepEqual(wrongId.changes, []);
+    assert.equal(unowned.skip_taskbar, false);
+    assert.equal(wrongId.skip_taskbar, false);
     assert.equal(global.display.focus_window, null);
 
     const dedicated = shell.open({appId: settings['app-id'], client});
@@ -166,6 +169,131 @@ test('ignores repeated key notifications until a confirmed window appears', asyn
     assertBar(false);
     assert.deepEqual(unowned.changes, []);
     assert.deepEqual(wrongId.changes, []);
+    assert.equal(unowned.skip_taskbar, false);
+    assert.equal(wrongId.skip_taskbar, false);
+});
+
+test('excludes the owned window when its app ID becomes known before it is shown', async t => {
+    const {shell, settings, client} = await start(t);
+    const ordinary = shell.open({appId: settings['app-id']});
+    shell.focus(ordinary);
+    const dedicated = shell.createBeforeShown({appId: null, client});
+    const before = dedicated.get_frame_rect();
+
+    dedicated.setAppId(settings['app-id']);
+
+    assert.equal(dedicated.skip_taskbar, true);
+    assert.equal(ordinary.skip_taskbar, false);
+    assert.deepEqual(dedicated.get_frame_rect(), before);
+    assert.equal(global.display.focus_window, ordinary);
+    dedicated.emit('shown');
+    await setImmediate();
+    assert.equal(global.display.focus_window, dedicated);
+    assertPlaced(dedicated, 1);
+});
+
+test('finishes presenting the same pending window when it is shown after re-enable', async t => {
+    const {shell, extension, settings, client} = await start(t, 0);
+    const dedicated = shell.createBeforeShown({appId: settings['app-id'], client});
+    extension.disable();
+    assert.equal(dedicated.skip_taskbar, false);
+    extension.enable();
+    shell.press('F1');
+    assert.equal(global.display.focus_window, null);
+    assert.equal(dedicated.skip_taskbar, true);
+    dedicated.emit('shown');
+    await setImmediate();
+    assertPlaced(dedicated, 0);
+    assert.equal(global.display.focus_window, dedicated);
+    assert.deepEqual(commands(shell), [settings.command]);
+});
+
+for (const coexist of [false, true]) {
+    test(`keeps dedicated window out of new switchers during minimization (${coexist ? 'shared app' : 'alone'})`, async t => {
+        const {shell, extension, settings, client} = await start(t);
+        const ordinary = coexist ? shell.open({appId: settings['app-id']}) : null;
+        const dedicated = shell.open({appId: settings['app-id'], client});
+        const expected = ordinary ? [ordinary] : [];
+        let observed = false;
+        dedicated.connect('notify::minimized', () => {
+            observed = true;
+            assert.equal(dedicated.skip_taskbar, false, 'Mutter permits minimization during this notification');
+            assert.deepEqual(new AppSwitcherPopup()._items.flatMap(item => item.cachedWindows), expected);
+            assert.deepEqual(new WindowSwitcherPopup()._getWindowList(), expected);
+        });
+        shell.press('F1');
+        assert.equal(observed, true);
+        assert.equal(dedicated.minimized, true);
+        extension.disable();
+        assert.deepEqual(new AppSwitcherPopup()._items.flatMap(item => item.cachedWindows), [...expected, dedicated]);
+        assert.deepEqual(new WindowSwitcherPopup()._getWindowList(), [...expected, dedicated]);
+    });
+}
+
+for (const [label, pinned, coexist, removed] of [
+    ['unfixed dedicated-only item', false, false, true],
+    ['favorite item', true, false, false],
+    ['shared app item', false, true, false],
+]) {
+    test(`updates the existing Dash on re-enable: ${label}`, async t => {
+        const {shell, extension, settings, client} = await start(t);
+        const appId = settings['app-id'];
+        const dedicated = shell.open({appId, client});
+        const ordinary = coexist ? shell.open({appId}) : null;
+        extension.disable();
+        shell.setOverview(true);
+        if (pinned)
+            shell.favorites.add(appId);
+        const app = {get_id: () => appId, get_windows: () => ordinary ? [dedicated, ordinary] : [dedicated]};
+        const item = {child: {_delegate: {app}}, destroy: () => shell.dashItems.delete(item)};
+        const unrelated = {
+            child: {_delegate: {app: {get_id: () => appId, get_windows: () => []}}},
+            destroy: () => assert.fail('an item without the managed window was destroyed'),
+        };
+        const nonApp = {destroy: () => assert.fail('a non-app item was destroyed')};
+        shell.dashItems.add(item).add(unrelated).add(nonApp);
+        assert.equal(dedicated.skip_taskbar, false);
+        extension.enable();
+        assert.equal(dedicated.skip_taskbar, true);
+        assert.deepEqual([...shell.dashItems], removed ? [unrelated, nonApp] : [item, unrelated, nonApp]);
+        assert.equal(shell.favorites.has(appId), pinned);
+        if (ordinary)
+            assert.equal(ordinary.skip_taskbar, false);
+        extension.disable();
+        assert.equal(dedicated.skip_taskbar, false);
+    });
+}
+
+test('restores standard maximize when input leaves the owned window or the extension is disabled', async t => {
+    const {shell, extension, settings, client} = await start(t);
+    const ordinary = shell.open({appId: settings['app-id']});
+    const dedicated = shell.open({appId: settings['app-id'], client});
+    shell.maximizeFromKeyboard();
+    assert.equal(dedicated.get_maximized(), 0);
+    shell.focus(ordinary);
+    shell.maximizeFromKeyboard();
+    assert.equal(ordinary.get_maximized(), Meta.MaximizeFlags.BOTH);
+    shell.focus(dedicated);
+    shell.maximizeFromKeyboard();
+    assert.equal(dedicated.get_maximized(), 0);
+    extension.disable();
+    shell.maximizeFromKeyboard();
+    assert.equal(dedicated.get_maximized(), Meta.MaximizeFlags.BOTH);
+    extension.enable();
+    dedicated.unmaximize(Meta.MaximizeFlags.BOTH);
+    shell.maximizeFromKeyboard();
+    assert.equal(dedicated.get_maximized(), 0);
+});
+
+test('restores standard maximize if registration fails while re-enabling', async t => {
+    const {shell, extension, settings, client} = await start(t);
+    const dedicated = shell.open({appId: settings['app-id'], client});
+    extension.disable();
+    shell.config.unavailableBuiltin = 'unmaximize';
+    assert.throws(() => extension.enable(), /unmaximize/);
+    assert.equal(dedicated.skip_taskbar, false);
+    shell.maximizeFromKeyboard();
+    assert.equal(dedicated.get_maximized(), Meta.MaximizeFlags.BOTH);
 });
 
 test('maintains the foot configuration and original window while applying key operations', async t => {
@@ -194,6 +322,7 @@ test('minimizes, restores on the other screen, and raises the same window withou
     await setImmediate();
     assertPlaced(dedicated, 1);
     assert.equal(global.display.focus_window, dedicated);
+    assert.equal(dedicated.skip_taskbar, true);
     assertBar(true);
     assert.deepEqual(shell.panelGeometryChanges, []);
 
@@ -210,7 +339,7 @@ test('minimizes, restores on the other screen, and raises the same window withou
     shell.pointAt(1);
     await setImmediate();
     assert.equal(dedicated.minimized, false);
-    assert.equal(dedicated.skip_taskbar, false);
+    assert.equal(dedicated.skip_taskbar, true);
     assert.equal(global.display.focus_window, dedicated);
     assertPlaced(dedicated, 0);
 
@@ -262,14 +391,15 @@ test('reapplies full geometry on a GNOME restore using the displayed monitor ins
     assert.deepEqual(dedicated.get_frame_rect(), smaller);
     shell.pointAt(0);
 
-    dedicated.minimize();
+    shell.press('F1');
     await setImmediate();
+    assert.equal(dedicated.minimized, true);
     assert.equal(dedicated.skip_taskbar, true);
     dedicated.unminimize();
     await setImmediate();
 
     assert.equal(dedicated.minimized, false);
-    assert.equal(dedicated.skip_taskbar, false);
+    assert.equal(dedicated.skip_taskbar, true);
     assertPlaced(dedicated, 1);
     assert.deepEqual(commands(shell), [settings.command]);
 });
@@ -281,6 +411,7 @@ for (const minimized of [false, true]) {
         await setImmediate();
         assert.equal(global.display.focus_window, dedicated);
         assertBar(true);
+        assert.equal(dedicated.skip_taskbar, true);
         if (minimized) {
             shell.press('F1');
             await setImmediate();
@@ -295,6 +426,7 @@ for (const minimized of [false, true]) {
         const next = config('F2', 'next-dedicated', '--title', 'next session');
         shell.editConfig(homeConfigPath, JSON.stringify(next));
         extension.enable();
+        assert.equal(dedicated.skip_taskbar, true);
         shell.press('F1');
         await setImmediate();
         assert.equal(dedicated.minimized, minimized);
@@ -510,8 +642,9 @@ for (const phase of ['Focused', 'Blurred', 'Minimized']) {
 
 test('disable does not clear a workspace setting the extension did not add', async t => {
     const {shell, extension, settings, client} = await start(t);
-    const dedicated = shell.createBeforeShown({appId: settings['app-id'], client});
+    const dedicated = shell.createBeforeShown({appId: null, client});
     dedicated.stick();
+    dedicated.setAppId(settings['app-id']);
     dedicated.emit('shown');
     extension.disable();
     assert.equal(dedicated.is_on_all_workspaces(), true);
@@ -587,7 +720,10 @@ for (const phase of ['Starting', 'Focused', 'Blurred']) {
                 if (phase === 'Starting')
                     shell.map(dedicated);
                 assert.equal(global.display.focus_window, focus);
-                assert.deepEqual(dedicated.changes.slice(before).filter(([operation]) => operation !== 'sticky'), []);
+                const changes = dedicated.changes.slice(before);
+                assert.deepEqual(changes.filter(([operation]) => !['sticky', 'skip-taskbar'].includes(operation)), []);
+                if (phase === 'Starting')
+                    assert.equal(dedicated.skip_taskbar, true);
                 shell.changeMonitors([{...secondary, width: 1300}, {...primary, x: 1300}], 1);
             } else if (phase === 'Starting') {
                 shell.map(dedicated);
@@ -787,7 +923,7 @@ for (const action of ['Overview', 'key focus', 'Application Switcher', 'Window S
         case 'Shell menu': shell.grabStage(shell.panel); break;
         case 'other window': shell.focus(shell.open()); break;
         case 'secondary screen': shell.manual(dedicated, {x: 100, y: 50, width: 700, height: 600}); break;
-        case 'minimize': dedicated.minimize(); break;
+        case 'minimize': shell.press('F1'); break;
         }
         await setImmediate();
         assertBar(false);
@@ -882,8 +1018,9 @@ for (const coverage of ['none', 'partial', 'complete']) {
 
 test('ignores late show and placement notifications after disable', async t => {
     const {shell, extension, settings, client} = await start(t);
-    const vanished = shell.createBeforeShown({appId: settings['app-id'], client});
+    const vanished = shell.createBeforeShown({appId: null, client});
     shell.close(vanished);
+    vanished.setAppId(settings['app-id']);
     vanished.emit('shown');
     assert.deepEqual(vanished.changes, []);
     const pending = shell.createBeforeShown({appId: settings['app-id'], client});
@@ -897,31 +1034,30 @@ test('ignores late show and placement notifications after disable', async t => {
     assertBar(false);
 });
 
-for (const operation of ['move', 'enlarge', 'shrink', 'up', 'down', 'unmaximize', 'left', 'right']) {
+for (const operation of ['move', 'enlarge', 'shrink', 'maximize', 'unmaximize', 'left placement', 'right placement']) {
     test(`allows ${operation} before the next focus or restore operation`, async t => {
         const {shell, settings, client} = await start(t, 1, {scale: 2});
         const dedicated = shell.open({appId: settings['app-id'], client});
         const before = dedicated.get_frame_rect();
-        if (operation === 'up' || operation === 'unmaximize')
+        const tiled = operation === 'left placement' || operation === 'right placement';
+        if (operation === 'maximize' || operation === 'unmaximize')
             dedicated.maximize(Meta.MaximizeFlags.BOTH);
-        if (operation === 'left' || operation === 'right')
+        if (tiled)
             dedicated.maximize(Meta.MaximizeFlags.VERTICAL);
         if (operation === 'unmaximize')
             dedicated.unmaximize(Meta.MaximizeFlags.BOTH);
         const changed = operation === 'move' ? {x: 120, y: 80, width: 810, height: 620}
             : operation === 'shrink' ? {...before, width: 800}
                 : operation === 'enlarge' ? {...before, width: before.width + 80}
-                    : operation === 'left' || operation === 'right' ? {
-                        x: before.x + (operation === 'right' ? 768 : 0), y: 29, width: 768, height: 930,
-                    } : before;
-        if (operation === 'down')
-            shell.press('<Super>Down');
-        else if (changed !== before)
+                     : tiled ? {
+                         x: before.x + (operation === 'right placement' ? 768 : 0), y: 29, width: 768, height: 930,
+                     } : before;
+        if (changed !== before)
             shell.manual(dedicated, changed);
         await setImmediate();
         assert.deepEqual(dedicated.get_frame_rect(), changed);
         assert.equal(dedicated.minimized, false);
-        const maximized = operation === 'up' ? 3 : ['left', 'right'].includes(operation) ? 2 : 0;
+        const maximized = operation === 'maximize' ? 3 : tiled ? 2 : 0;
         assert.equal(dedicated.get_maximized(), maximized);
         shell.focus(shell.open());
         shell.pointAt(operation === 'move' ? 1 : 0);
@@ -994,7 +1130,6 @@ for (const [id, phase, target, pointer, scale] of [
         const expectedMinimized = phase === 'Focused';
         assertPlaced(dedicated, expectedScreen);
         assert.equal(dedicated.minimized, expectedMinimized);
-        assert.equal(dedicated.skip_taskbar, expectedMinimized);
         assert.equal(global.display.focus_window === dedicated, !expectedMinimized);
         assertBar(!expectedMinimized && expectedScreen === 1);
         assert.deepEqual(ordinary.changes, []);

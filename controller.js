@@ -26,8 +26,10 @@ export class WindowController {
     #pendingPlacement = null;
     #restore = 0;
     #workspaceStick = false;
+    #restrictKeys;
+    #windowLists;
 
-    constructor({layout, display, stage, overview, panel, session, config, keepPainting}) {
+    constructor({layout, display, stage, overview, panel, session, config, keepPainting, restrictKeys, windowLists}) {
         this.#layout = layout;
         this.#display = display;
         this.#stage = stage;
@@ -36,6 +38,8 @@ export class WindowController {
         this.#session = session;
         this.#config = config;
         this.#keepPainting = keepPainting;
+        this.#restrictKeys = restrictKeys;
+        this.#windowLists = windowLists;
         this.#targets = new DisplayTargets(layout);
     }
 
@@ -55,12 +59,19 @@ export class WindowController {
             this.#connect(this.#overview, signal, () => this.#updatePanel());
         const window = this.#session.window;
         if (window) {
-            this.#session.setTarget(this.#targets.atIndex(window.get_monitor()));
+            if (this.#session.presented)
+                this.#session.setTarget(this.#targets.atIndex(window.get_monitor()));
             this.#attach(window);
+            if (!this.#session.presented) {
+                if (window.get_compositor_private()?.mapped)
+                    this.#present(window);
+                else
+                    this.#watch(window);
+            }
         } else if (this.#session.occupied) {
             this.#scheduleWarning();
             for (const actor of actors) {
-                if (actor.meta_window && this.#consider(actor.meta_window))
+                if (actor.meta_window && this.#consider(actor.meta_window, true))
                     break;
             }
         }
@@ -68,10 +79,11 @@ export class WindowController {
 
     stop() {
         this.#running = false;
+        this.#restrictKeys(false);
         this.#clearWarning();
         const window = this.#session.window;
         if (window) {
-            this.#session.setListed(window, true);
+            this.#session.setExcluded(window, false);
             if (this.#workspaceStick)
                 window.unstick();
         }
@@ -80,6 +92,8 @@ export class WindowController {
         for (const candidate of this.#pendingWindows.keys())
             this.#unwatch(candidate);
         this.#panel.setSuppressed(false);
+        if (window)
+            this.#windowLists.refresh(window, false);
     }
 
     press(timestamp) {
@@ -94,8 +108,10 @@ export class WindowController {
             }
             return;
         }
+        if (!this.#session.presented)
+            return;
         if (!window.minimized && this.#inputWindow() === window) {
-            window.minimize();
+            this.#session.minimize(window);
             return;
         }
         const target = window.minimized ? this.#targets.atPointer() : this.#targets.atIndex(window.get_monitor());
@@ -124,15 +140,18 @@ export class WindowController {
     }
 
     #watch(window) {
-        if (!this.#session.occupied || this.#session.window)
+        if (!this.#session.occupied || (this.#session.window && this.#session.window !== window))
             return;
+        let shown = false;
         this.#pendingWindows.set(window, [
             window.connect('shown', () => {
-                this.#unwatch(window);
-                this.#consider(window);
+                shown = true;
+                this.#consider(window, shown);
             }),
+            window.connect('notify::wm-class', () => this.#consider(window, shown)),
             window.connect('unmanaged', () => this.#unwatch(window)),
         ]);
+        this.#consider(window, shown);
     }
 
     #unwatch(window) {
@@ -144,18 +163,33 @@ export class WindowController {
         }
     }
 
-    #consider(window) {
+    #consider(window, shown) {
+        if (this.#session.window === window) {
+            if (shown) {
+                this.#unwatch(window);
+                this.#present(window);
+            }
+            return true;
+        }
         if (!this.#session.claim(window))
             return false;
 
         this.#clearWarning();
-        for (const candidate of this.#pendingWindows.keys())
-            this.#unwatch(candidate);
+        for (const candidate of this.#pendingWindows.keys()) {
+            if (candidate !== window || shown)
+                this.#unwatch(candidate);
+        }
         this.#attach(window);
+        if (shown)
+            this.#present(window);
+        return true;
+    }
+
+    #present(window) {
+        this.#session.markPresented();
         this.#pendingFocus = true;
         const destination = this.#targets.resolve(this.#session.target);
         this.#placeAndFocus(window, destination);
-        return true;
     }
 
     #attach(window) {
@@ -170,7 +204,6 @@ export class WindowController {
                 this.#keepOnActiveWorkspace(window);
         });
         listen('notify::minimized', () => {
-            this.#session.setListed(window, !window.minimized);
             if (window.minimized) {
                 this.#cancelRestore();
                 this.#releasePlacement();
@@ -214,9 +247,9 @@ export class WindowController {
             });
             this.#updatePanel();
         });
+        this.#session.setExcluded(window, true);
+        this.#windowLists.refresh(window, true);
         this.#keepOnActiveWorkspace(window);
-        if (window.minimized)
-            this.#session.setListed(window, false);
         this.#updatePanel();
     }
 
@@ -350,8 +383,9 @@ export class WindowController {
 
     #updatePanel() {
         const window = this.#session.window;
-        this.#panel.setSuppressed(this.#running && window !== null && !window.minimized &&
-            this.#inputWindow() === window && window.get_monitor() === this.#layout.primaryIndex &&
+        const focused = this.#running && window !== null && !window.minimized && this.#inputWindow() === window;
+        this.#restrictKeys(focused);
+        this.#panel.setSuppressed(focused && window.get_monitor() === this.#layout.primaryIndex &&
             this.#layout.primaryIndex >= 0);
     }
 }

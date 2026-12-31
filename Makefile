@@ -32,6 +32,7 @@ test-integration:
 	dpkg-query -W -f='$${Package} $${Version}\n' gnome-shell libmutter-16-0 foot
 	dpkg-query -W -f='$${Version}\n' libmutter-16-0 | grep -E '^48\.7([+~-]|$$)'
 	timeout --kill-after=10s 320s bash tests/shell-smoke.sh "$(CURDIR)" </dev/null
+	timeout --kill-after=10s 60s bash tests/shell-smoke.sh "$(CURDIR)" two-monitors </dev/null
 
 test: check test-unit test-integration
 
